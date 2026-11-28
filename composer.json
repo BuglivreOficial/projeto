@@ -1,0 +1,29 @@
+{
+    "name": "administrator/projeto",
+    "type": "project",
+    "require": {
+        "symfony/var-dumper": "^8.1",
+        "predis/predis": "^3.8",
+        "vlucas/phpdotenv": "^5.8"
+    },
+    "autoload": {
+        "psr-4": {
+            "Core\\": "core/",
+            "App\\": "app/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Tests\\": "tests/"
+        }
+    },
+    "authors": [
+        {
+            "name": "Mateus silva do nascimento",
+            "email": "s.mateus.d.n@gmail.com"
+        }
+    ],
+    "require-dev": {
+        "phpunit/phpunit": "^13.4"
+    }
+}

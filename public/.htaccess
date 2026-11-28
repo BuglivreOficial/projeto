@@ -1,0 +1,7 @@
+RewriteEngine On
+
+# Encaminha todas as requisições para o front controller,
+# exceto arquivos e diretórios que existem fisicamente.
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^ index.php [QSA,L]
