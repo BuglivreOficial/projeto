@@ -172,6 +172,120 @@ final class MangaRepositoryTest extends TestCase
         $this->assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM manga_categories')->fetchColumn());
     }
 
+    public function testPaginateReturnsActiveMangasWithTheTotal(): void
+    {
+        $this->create('One Piece', [1, 2]);
+        $this->create('Naruto');
+
+        $result = $this->repository->paginate($this->filters(), 1, 20);
+
+        $this->assertSame(2, $result['total']);
+        $this->assertCount(2, $result['items']);
+        $this->assertSame('One Piece', $result['items'][0]->name);
+        $this->assertSame([1, 2], $result['items'][0]->categoryIds);
+    }
+
+    public function testPaginateExcludesInactiveMangas(): void
+    {
+        $this->create('One Piece');
+        $hidden = $this->create('Naruto');
+        $this->repository->deactivate($hidden->id);
+
+        $result = $this->repository->paginate($this->filters(), 1, 20);
+
+        $this->assertSame(1, $result['total']);
+        $this->assertSame('One Piece', $result['items'][0]->name);
+    }
+
+    public function testPaginateFiltersBySearchTerm(): void
+    {
+        $this->create('One Piece');
+        $this->create('Naruto');
+
+        $result = $this->repository->paginate($this->filters(['search' => 'piece']), 1, 20);
+
+        $this->assertSame(1, $result['total']);
+        $this->assertSame('One Piece', $result['items'][0]->name);
+    }
+
+    public function testPaginateFiltersByCategory(): void
+    {
+        $this->create('One Piece', [1, 2]);
+        $this->create('Naruto', [2]);
+
+        $result = $this->repository->paginate($this->filters(['categoryId' => 1]), 1, 20);
+
+        $this->assertSame(1, $result['total']);
+        $this->assertSame('One Piece', $result['items'][0]->name);
+    }
+
+    public function testPaginateFiltersByAuthor(): void
+    {
+        $this->create('One Piece', [], 1);
+        $this->create('Naruto', [], 2);
+
+        $result = $this->repository->paginate($this->filters(['authorId' => 2]), 1, 20);
+
+        $this->assertSame(1, $result['total']);
+        $this->assertSame('Naruto', $result['items'][0]->name);
+    }
+
+    public function testPaginateFiltersByStatus(): void
+    {
+        $this->create('One Piece');
+        $completed = $this->create('Naruto');
+        $this->repository->update($completed->id, 'Naruto', '/c.png', 'S', Manga::STATUS_COMPLETED, 1);
+
+        $result = $this->repository->paginate($this->filters(['status' => Manga::STATUS_COMPLETED]), 1, 20);
+
+        $this->assertSame(1, $result['total']);
+        $this->assertSame('Naruto', $result['items'][0]->name);
+    }
+
+    public function testPaginateReturnsTheRequestedPageButTheTotalOfMatches(): void
+    {
+        $this->create('One Piece');
+        $this->create('Naruto');
+        $this->create('Bleach');
+
+        $result = $this->repository->paginate($this->filters(), 2, 2);
+
+        $this->assertSame(3, $result['total']);
+        $this->assertCount(1, $result['items']);
+        $this->assertSame('Bleach', $result['items'][0]->name);
+    }
+
+    public function testFindActiveBySlugIgnoresInactiveMangas(): void
+    {
+        $manga = $this->create('One Piece');
+        $this->repository->deactivate($manga->id);
+
+        $this->assertNull($this->repository->findActiveBySlug('one-piece'));
+    }
+
+    public function testFindActiveBySlugReturnsTheManga(): void
+    {
+        $this->create('One Piece', [1, 2]);
+
+        $found = $this->repository->findActiveBySlug('one-piece');
+
+        $this->assertNotNull($found);
+        $this->assertSame('One Piece', $found->name);
+        $this->assertSame([1, 2], $found->categoryIds);
+    }
+
+    /**
+     * @param array{search?: string|null, categoryId?: int|null, authorId?: int|null, status?: string|null} $overrides
+     * @return array{search: string|null, categoryId: int|null, authorId: int|null, status: string|null}
+     */
+    private function filters(array $overrides = []): array
+    {
+        return array_merge(
+            ['search' => null, 'categoryId' => null, 'authorId' => null, 'status' => null],
+            $overrides
+        );
+    }
+
     /**
      * @param list<int> $categoryIds
      */

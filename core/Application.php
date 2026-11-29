@@ -7,9 +7,11 @@ use Core\Http\Dispatcher;
 use Core\Http\ExceptionHandler;
 use Core\Http\RateLimiter;
 use Core\Http\Request;
+use Core\Http\Response;
 use Core\Http\RouteCache;
 use Core\Http\RouteLoader;
 use Core\Http\Router;
+use Core\Log\Logger;
 use Core\Security\AuthMiddleware;
 use Core\Security\Jwt;
 use Core\Security\TokenBlacklist;
@@ -39,10 +41,13 @@ final class Application
     {
         $redis = new Client($this->config->get('redis'));
 
+        $logger = Logger::fromConfig((array) $this->config->get('logging', []), $redis);
+
         $guarded = new AuthMiddleware(
             Jwt::fromEnvironment(),
             new TokenBlacklist($redis),
-            new TokenVersionGuard($redis, new UserRepository(Database::connection()))
+            new TokenVersionGuard($redis, new UserRepository(Database::connection())),
+            $logger
         );
 
         $router = new Router(
@@ -51,14 +56,41 @@ final class Application
             new RateLimiter($redis)
         );
 
-        $handler = new ExceptionHandler((bool) $this->config->get('app.debug', false));
+        $handler = new ExceptionHandler((bool) $this->config->get('app.debug', false), $logger);
+
+        $request = Request::fromGlobals();
+        $startedAt = microtime(true);
 
         try {
-            $response = $router->handle(Request::fromGlobals());
+            $response = $router->handle($request);
         } catch (Throwable $e) {
             $response = $handler->render($e);
         }
 
+        $this->logAccess($logger, $request, $response, $startedAt);
+
         $response->send();
+        $logger->flush();
+    }
+
+    /**
+     * Record a one-line access log; the level follows the response status so production keeps only the essential.
+     * @param Logger $logger Application logger
+     * @param Request $request Incoming request
+     * @param Response $response Rendered response
+     * @param float $startedAt Microtime when the request handling started
+     */
+    private function logAccess(Logger $logger, Request $request, Response $response, float $startedAt): void
+    {
+        $status = $response->status();
+        $level = $status >= 500 ? 'error' : ($status >= 400 ? 'warning' : 'info');
+
+        $logger->log($level, $request->method . ' ' . $request->path . ' -> ' . $status, [
+            'method' => $request->method,
+            'path' => $request->path,
+            'status' => $status,
+            'ip' => $request->ip,
+            'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+        ]);
     }
 }

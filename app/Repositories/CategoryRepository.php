@@ -19,6 +19,16 @@ final class CategoryRepository
     }
 
     /**
+     * @return list<Category> Active categories ordered by id
+     */
+    public function allActive(): array
+    {
+        $statement = $this->pdo->query('SELECT * FROM categories WHERE is_active = 1 ORDER BY id');
+
+        return array_map(static fn (array $row): Category => Category::fromRow($row), $statement->fetchAll());
+    }
+
+    /**
      * @param int $id Primary key
      */
     public function findById(int $id): ?Category

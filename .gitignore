@@ -1,6 +1,7 @@
 /vendor/
 /.env
 /cache/
+/storage/logs/
 /.phpunit.cache/
 .phpunit.result.cache
 .idea/

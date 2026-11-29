@@ -56,4 +56,29 @@ final class RequestTest extends TestCase
     {
         $this->assertNull((new Request('POST', '/admin/mangas', '127.0.0.1'))->file('cover'));
     }
+
+    public function testReadsQueryParameter(): void
+    {
+        $request = new Request('GET', '/mangas', '127.0.0.1', [], [], [], ['page' => '2', 'q' => 'one']);
+
+        $this->assertSame('2', $request->query('page'));
+        $this->assertSame('one', $request->query('q'));
+    }
+
+    public function testReturnsNullForAbsentQueryParameter(): void
+    {
+        $this->assertNull((new Request('GET', '/mangas', '127.0.0.1'))->query('page'));
+    }
+
+    public function testReturnsDefaultForAbsentQueryParameter(): void
+    {
+        $this->assertSame('1', (new Request('GET', '/mangas', '127.0.0.1'))->query('page', '1'));
+    }
+
+    public function testIgnoresNonScalarQueryParameter(): void
+    {
+        $request = new Request('GET', '/mangas', '127.0.0.1', [], [], [], ['category' => ['1', '2']]);
+
+        $this->assertNull($request->query('category'));
+    }
 }

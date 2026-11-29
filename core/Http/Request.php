@@ -17,6 +17,7 @@ final class Request
      * @param array $input Parsed request body (JSON payload or form fields)
      * @param array $headers Request headers, indexed by name
      * @param array $files Uploaded files indexed by field name
+     * @param array $query Query string parameters
      */
     public function __construct(
         string $method,
@@ -24,7 +25,8 @@ final class Request
         string $ip,
         private array $input = [],
         array $headers = [],
-        private array $files = []
+        private array $files = [],
+        private array $query = []
     ) {
         $this->method = strtoupper($method);
         $this->path = '/' . trim($path, '/');
@@ -67,6 +69,18 @@ final class Request
     }
 
     /**
+     * @param string $name Query parameter name
+     * @param string|null $default Value returned when the parameter is absent or not a scalar
+     * @return string|null Query parameter value
+     */
+    public function query(string $name, ?string $default = null): ?string
+    {
+        $value = $this->query[$name] ?? null;
+
+        return is_scalar($value) ? (string) $value : $default;
+    }
+
+    /**
      * Build the request from the PHP superglobals.
      */
     public static function fromGlobals(): self
@@ -77,7 +91,8 @@ final class Request
             $_SERVER['REMOTE_ADDR'] ?? 'unknown',
             self::parseInput($_SERVER['CONTENT_TYPE'] ?? '', (string) file_get_contents('php://input'), $_POST),
             self::collectHeaders(),
-            self::collectFiles($_FILES)
+            self::collectFiles($_FILES),
+            $_GET
         );
     }
 

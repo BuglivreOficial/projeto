@@ -38,6 +38,7 @@ O cache de rotas (`cache/routes.php`) é gerado automaticamente e invalidado qua
 | `core/Database/` | Conexão PDO (`Database::connection()`) |
 | `core/Security/` | `Jwt` (assina/valida tokens via firebase/php-jwt), `AuthMiddleware`, `AuthenticatedUser`, `TokenBlacklist` (revogação no Redis) e `TokenVersionStore`/`TokenVersionGuard` (revogação em massa por versão de token) |
 | `core/Mail/` | `Mailer` (interface) e `SmtpMailer` (PHPMailer) para e-mails transacionais |
+| `core/Log/` | `LoggerInterface` (estilo PSR-3), `AbstractLogger`, `Logger`, `NullLogger` e os handlers `FileHandler`/`RedisHandler` |
 | `core/Storage/` | `FileStorage` — armazena uploads (imagens) localmente com nome aleatório e prefixo público; `CbzExtractor` — extrai de um `.cbz` (ZIP) apenas as imagens enumeradas, ordenadas pelo número |
 | `core/Exceptions/` | `HttpException` e derivadas |
 | `core/Support/` | Utilitários (`Str::slug()` — geração de slug usada por categorias, tipos e autores) |
@@ -382,6 +383,52 @@ Endpoints protegidos em `App\Controllers\Admin\AdminChapterController` (tag `Adm
 - Como a pasta das páginas é nomeada pelo **id do capítulo**, o fluxo de publicação é `create` → `extract` → `setPages`; se a extração falhar, o capítulo recém-criado é removido e nada fica no disco.
 - `App\Repositories\ChapterRepository` expõe `allByManga()`, `findById()`, `findByNumber()`, `create()`, `update()`, `setPages()` e `delete()`; o controller recebe `ChapterRepository`, `MangaRepository` e `CbzExtractor` por parâmetros opcionais, mantendo-se instanciável sem argumentos.
 - Ao deletar um mangá, o `ON DELETE CASCADE` remove as linhas dos capítulos, mas as pastas de páginas em disco não são removidas por esse caminho.
+
+## Catálogo público
+
+Endpoints **públicos** (sem `#[Auth]`) em `App\Controllers\Catalog\*` (tag `Catalog`), com rate limit de 60/60s por rota. Exponhem **apenas registros ativos** para consumo do site.
+
+| Rota | Descrição |
+|---|---|
+| `GET /mangas` | Lista os mangás ativos com busca, filtros e paginação. Devolve `items` (cada um como `Manga::toArray()`) e `meta` (`total`, `page`, `per_page`, `last_page`). |
+| `GET /mangas/{slug}` | Detalhe de um mangá ativo pelo **slug**, com `author` e `categories` resolvidos (objetos completos). Inexistente ou inativo responde `404`. |
+| `GET /categories` | Lista as categorias ativas (mesmo `Category::toArray()`). Serve para o cliente montar os filtros. |
+
+Parâmetros de query de `GET /mangas` (todos opcionais):
+
+| Parâmetro | Efeito |
+|---|---|
+| `q` | Busca parcial pelo `name` (`LIKE %q%`). |
+| `category` | Filtra por categoria, aceitando **id ou slug**. Valor sem correspondência devolve página vazia (não ignora o filtro). |
+| `author` | Filtra por autor, aceitando **id ou slug** (mesma regra do `category`). |
+| `status` | Filtra pelo `status` (`App\Models\Manga::STATUSES`). |
+| `page` | Página (1-based, padrão `1`). |
+| `per_page` | Itens por página (padrão `20`, teto `100`). |
+
+- `Core\Http\Request` agora expõe a query string: `Request::query(string $name, ?string $default = null): ?string` devolve o parâmetro (ou o default quando ausente/não escalar), e `Request::fromGlobals()` popula a query a partir de `$_GET`.
+- `App\Repositories\MangaRepository` ganhou `paginate(array $filters, int $page, int $perPage): array` (devolve `['items' => list<Manga>, 'total' => int]`, sempre com `is_active = 1` e filtros opcionais `search`/`categoryId`/`authorId`/`status`) e `findActiveBySlug()`; `App\Repositories\CategoryRepository` ganhou `allActive()`.
+- Os controllers recebem os repositórios por parâmetros opcionais, mantendo-se instanciáveis sem argumentos.
+
+## Logging
+
+Logs estruturados em **JSON**, um registro por linha, gravados em arquivos **diários** por um logger no estilo da **PSR-3** (sem dependência externa).
+
+| Peça | Papel |
+|---|---|
+| `Core\Log\LoggerInterface` | Contrato no estilo PSR-3: `emergency`, `alert`, `critical`, `error`, `warning`, `notice`, `info`, `debug` e `log(level, message, context)` |
+| `Core\Log\AbstractLogger` | Abstração que encaminha cada nível para `log()` (única exceção à regra de `final` em `core/`) |
+| `Core\Log\Logger` | Filtra por nível, interpola `{placeholders}` e entrega um registro estruturado a cada handler; aceita `flush()` no fim da requisição |
+| `Core\Log\NullLogger` | Logger no-op, usado como dependência padrão quando nenhum logger é injetado |
+| `Core\Log\Handler\FileHandler` | Anexa uma linha JSON por registro em `<channel>-YYYY-MM-DD.log` (mantém o stream aberto e o fecha no `flush()`) |
+| `Core\Log\Handler\RedisHandler` | Opcional: acumula registros numa lista Redis (`LOG_REDIS_KEY`, limitada por `LOG_REDIS_MAX`) e os drena para o arquivo no `flush()`, evitando uma escrita em disco por linha |
+
+- **Registro**: cada linha é um JSON com `datetime`, `channel`, `level`, `message` (com os `{placeholders}` do contexto já substituídos) e `context`. Valores `Throwable` no contexto viram `{class, message, file, line, trace}`.
+- **Nível mínimo**: `config/logging.php` define `level`; o padrão é `debug` quando `APP_DEBUG=true` e `warning` em produção, ou seja, **em produção só o essencial é gravado**. `LOG_LEVEL` sobrescreve.
+- **Configuração** (`config/logging.php`, variáveis `LOG_*`): `LOG_LEVEL`, `LOG_CHANNEL` (prefixo do arquivo), `LOG_DIRECTORY` (padrão `storage/logs`), `LOG_REDIS_BUFFER`, `LOG_REDIS_KEY`, `LOG_REDIS_MAX`. Um valor vazio cai no padrão.
+- **Melhor esforço**: `Logger::log()`/`flush()` engolem exceções dos handlers — uma falha de escrita **nunca** quebra a requisição.
+- **Wiring** em `Core\Application::run()`: o logger é construído por `Logger::fromConfig()` e injetado no `AuthMiddleware` e no `ExceptionHandler`; após `Response::send()`, `Logger::flush()` fecha o arquivo/descarrega o buffer.
+- **O que é logado**: todo acesso (access log, um por requisição, com método, path, status, IP e `duration_ms`) e as falhas de autenticação/autorização. O nível acompanha o status: `5xx` → `error`, `4xx` → `warning`, demais → `info`. O `ExceptionHandler` grava `5xx`/erros inesperados como `error` (com a exceção) e `HttpException` `4xx` como `notice`.
+- A pasta `storage/logs/` é criada sob demanda e ignorada pelo Git.
 
 ## Testes
 

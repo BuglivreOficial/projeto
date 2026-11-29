@@ -29,6 +29,75 @@ final class MangaRepository
     }
 
     /**
+     * List the active mangas matching the filters, paginated.
+     * Every filter is optional; an absent one is simply not applied, and an unknown value matches nothing.
+     * @param array{search?: string|null, categoryId?: int|null, authorId?: int|null, status?: string|null} $filters
+     * @param int $page 1-based page number
+     * @param int $perPage Number of mangas per page
+     * @return array{items: list<Manga>, total: int} Page of mangas with its category ids, plus the total of matches
+     */
+    public function paginate(array $filters, int $page, int $perPage): array
+    {
+        $conditions = ['m.is_active = 1'];
+        $parameters = [];
+
+        $search = trim((string) ($filters['search'] ?? ''));
+
+        if ($search !== '') {
+            $conditions[] = 'm.name LIKE :search';
+            $parameters['search'] = '%' . $search . '%';
+        }
+
+        if (($filters['categoryId'] ?? null) !== null) {
+            $conditions[] = 'EXISTS (SELECT 1 FROM manga_categories mc WHERE mc.manga_id = m.id AND mc.category_id = :category_id)';
+            $parameters['category_id'] = (int) $filters['categoryId'];
+        }
+
+        if (($filters['authorId'] ?? null) !== null) {
+            $conditions[] = 'm.author_id = :author_id';
+            $parameters['author_id'] = (int) $filters['authorId'];
+        }
+
+        if ((string) ($filters['status'] ?? '') !== '') {
+            $conditions[] = 'm.status = :status';
+            $parameters['status'] = (string) $filters['status'];
+        }
+
+        $where = implode(' AND ', $conditions);
+
+        $count = $this->pdo->prepare('SELECT COUNT(*) FROM mangas m WHERE ' . $where);
+        $count->execute($parameters);
+        $total = (int) $count->fetchColumn();
+
+        $statement = $this->pdo->prepare(
+            'SELECT m.* FROM mangas m WHERE ' . $where . ' ORDER BY m.id LIMIT :limit OFFSET :offset'
+        );
+
+        foreach ($parameters as $name => $value) {
+            $statement->bindValue(':' . $name, $value);
+        }
+
+        $statement->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $statement->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
+        $statement->execute();
+
+        $rows = $statement->fetchAll();
+
+        if ($rows === []) {
+            return ['items' => [], 'total' => $total];
+        }
+
+        $categories = $this->categoriesForAll($rows);
+
+        $items = array_map(
+            static fn (array $row): Manga => Manga::fromRow($row, $categories[(int) $row['id']] ?? []),
+            $rows
+        );
+
+        return ['items' => $items, 'total' => $total];
+    }
+
+    /**
      * @param int $id Primary key
      */
     public function findById(int $id): ?Manga
@@ -45,6 +114,20 @@ final class MangaRepository
     public function findBySlug(string $slug): ?Manga
     {
         $statement = $this->pdo->prepare('SELECT * FROM mangas WHERE slug = :slug LIMIT 1');
+        $statement->execute(['slug' => $slug]);
+
+        $row = $statement->fetch();
+
+        return $row === false ? null : $this->first($row, (int) $row['id']);
+    }
+
+    /**
+     * Look up an active manga by slug; disabled mangas are not exposed.
+     * @param string $slug Slug to look up
+     */
+    public function findActiveBySlug(string $slug): ?Manga
+    {
+        $statement = $this->pdo->prepare('SELECT * FROM mangas WHERE slug = :slug AND is_active = 1 LIMIT 1');
         $statement->execute(['slug' => $slug]);
 
         $row = $statement->fetch();
