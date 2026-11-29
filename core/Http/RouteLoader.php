@@ -53,16 +53,16 @@ final class RouteLoader
 
             $reflection = new ReflectionClass($class);
             $classRateLimit = $this->rateLimitFrom($reflection->getAttributes(RateLimit::class));
-            $classAuth = $reflection->getAttributes(Auth::class) !== [];
+            $classRoles = $this->authRoles($reflection->getAttributes(Auth::class));
 
             foreach ($reflection->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
                 $rateLimit = $this->rateLimitFrom($method->getAttributes(RateLimit::class)) ?? $classRateLimit;
                 $validation = $this->validationFrom($method->getAttributes(Validate::class));
-                $auth = $classAuth || $method->getAttributes(Auth::class) !== [];
+                $roles = $this->authRoles($method->getAttributes(Auth::class)) ?? $classRoles;
 
                 foreach ($method->getAttributes(Router::class) as $attribute) {
                     $router = $attribute->newInstance();
-                    $route = new Route($router->path, $class, $method->getName(), $rateLimit, $validation, $auth);
+                    $route = new Route($router->path, $class, $method->getName(), $rateLimit, $validation, $roles !== null, $roles ?? []);
 
                     foreach ($router->methods as $httpMethod) {
                         $routes->add($httpMethod, $route);
@@ -98,5 +98,15 @@ final class RouteLoader
     private function validationFrom(array $attributes): ?string
     {
         return $attributes === [] ? null : $attributes[0]->newInstance()->dto;
+    }
+
+    /**
+     * Read the allowed roles of an #[Auth] attribute, as plain values for the cache.
+     * @param array $attributes ReflectionAttribute list of the target
+     * @return string[]|null Allowed roles, or null when the attribute is absent
+     */
+    private function authRoles(array $attributes): ?array
+    {
+        return $attributes === [] ? null : $attributes[0]->newInstance()->roles;
     }
 }

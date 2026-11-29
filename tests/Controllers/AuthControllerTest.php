@@ -6,6 +6,7 @@ use App\Repositories\UserRepository;
 use App\Requests\LoginRequest;
 use App\Requests\RegisterRequest;
 use Core\Exceptions\ConflictException;
+use Core\Exceptions\ForbiddenException;
 use Core\Exceptions\UnauthorizedException;
 use Core\Security\AuthenticatedUser;
 use Core\Security\Jwt;
@@ -22,7 +23,8 @@ final class AuthControllerTest extends TestCase
         username TEXT NOT NULL UNIQUE,
         email TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
-        role TEXT NOT NULL
+        role TEXT NOT NULL,
+        banned_at TEXT NULL
     )';
 
     private AuthController $controller;
@@ -129,6 +131,17 @@ final class AuthControllerTest extends TestCase
         $this->expectException(UnauthorizedException::class);
 
         $this->controller->login($request);
+    }
+
+    public function testLoginRejectsBannedUser(): void
+    {
+        $this->controller->register($this->registerRequest());
+        $stored = $this->users->findByEmail('ana@example.com');
+        $this->users->ban($stored->id, date('Y-m-d H:i:s'));
+
+        $this->expectException(ForbiddenException::class);
+
+        $this->controller->login($this->loginRequest());
     }
 
     public function testLogoutRevokesThePresentedToken(): void

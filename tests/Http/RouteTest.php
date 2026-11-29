@@ -46,4 +46,18 @@ final class RouteTest extends TestCase
     {
         $this->assertFalse((new Route('/ping', 'C', 'ping'))->auth);
     }
+
+    public function testRolesSurviveCacheRoundTrip(): void
+    {
+        $route = new Route('/admin/users', 'C', 'index', null, null, true, ['moderador', 'admin']);
+
+        $restored = Route::fromArray('/admin/users', $route->toArray());
+
+        $this->assertSame(['moderador', 'admin'], $restored->roles);
+    }
+
+    public function testRolesDefaultToEmpty(): void
+    {
+        $this->assertSame([], (new Route('/me', 'C', 'me', null, null, true))->roles);
+    }
 }

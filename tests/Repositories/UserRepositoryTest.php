@@ -21,7 +21,8 @@ final class UserRepositoryTest extends TestCase
                 username TEXT NOT NULL UNIQUE,
                 email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
-                role TEXT NOT NULL
+                role TEXT NOT NULL,
+                banned_at TEXT NULL
             )'
         );
 

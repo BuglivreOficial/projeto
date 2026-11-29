@@ -3,6 +3,13 @@ namespace App\Models;
 
 final class User
 {
+    public const ROLE_USER = 'user';
+    public const ROLE_MODERATOR = 'moderador';
+    public const ROLE_ADMIN = 'admin';
+
+    /** Roles that may be assigned through the administration endpoints. */
+    public const ROLES = ['user', 'vip', 'suporte', 'moderador', 'admin'];
+
     /**
      * @param int $id Primary key
      * @param string $name Display name
@@ -10,6 +17,7 @@ final class User
      * @param string $email Unique email address
      * @param string $role Access level
      * @param string $passwordHash Hashed password (never exposed in responses)
+     * @param string|null $bannedAt Timestamp of the ban, or null when the account is active
      */
     public function __construct(
         public readonly int $id,
@@ -17,7 +25,8 @@ final class User
         public readonly string $username,
         public readonly string $email,
         public readonly string $role,
-        public readonly string $passwordHash
+        public readonly string $passwordHash,
+        public readonly ?string $bannedAt = null
     ) {}
 
     /**
@@ -32,8 +41,17 @@ final class User
             (string) $row['username'],
             (string) $row['email'],
             (string) $row['role'],
-            (string) $row['password_hash']
+            (string) $row['password_hash'],
+            isset($row['banned_at']) ? (string) $row['banned_at'] : null
         );
+    }
+
+    /**
+     * Whether the account is currently banned.
+     */
+    public function isBanned(): bool
+    {
+        return $this->bannedAt !== null;
     }
 
     /**
@@ -47,6 +65,7 @@ final class User
             'username' => $this->username,
             'email' => $this->email,
             'role' => $this->role,
+            'banned_at' => $this->bannedAt,
         ];
     }
 }

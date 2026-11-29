@@ -21,6 +21,7 @@ final class OpenApiGeneratorTest extends TestCase
         $this->routes->add('POST', new Route('/register', self::CONTROLLER, 'register', ['maxAttempts' => 5, 'window' => 60], OpenApiFixtureRequest::class));
         $this->routes->add('GET', new Route('/me', self::CONTROLLER, 'me', null, null, true));
         $this->routes->add('GET', new Route('/users/{id}', self::CONTROLLER, 'show', ['maxAttempts' => 30, 'window' => 60]));
+        $this->routes->add('GET', new Route('/admin/users', self::CONTROLLER, 'index', null, null, true, ['moderador', 'admin']));
     }
 
     private function generate(array $exclude = []): array
@@ -73,6 +74,13 @@ final class OpenApiGeneratorTest extends TestCase
         $this->assertTrue($operation['parameters'][0]['required']);
         $this->assertArrayHasKey('429', $operation['responses']);
         $this->assertArrayNotHasKey('401', $operation['responses']);
+    }
+
+    public function testAdvertisesForbiddenOnRoleRestrictedRoutes(): void
+    {
+        $operation = $this->generate()['paths']['/admin/users']['get'];
+
+        $this->assertSame('Forbidden', $operation['responses']['403']['description']);
     }
 
     public function testAlwaysIncludesTheResponseEnvelopes(): void

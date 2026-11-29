@@ -1,6 +1,7 @@
 <?php
 namespace Tests\Security;
 
+use Core\Exceptions\ForbiddenException;
 use Core\Exceptions\UnauthorizedException;
 use Core\Http\Request;
 use Core\Security\AuthenticatedUser;
@@ -90,5 +91,25 @@ final class AuthMiddlewareTest extends TestCase
         $this->expectException(UnauthorizedException::class);
 
         (new AuthMiddleware(new Jwt(self::SECRET), $blacklist))->authenticate($request);
+    }
+
+    public function testAcceptsRoleListedInTheAllowedSet(): void
+    {
+        $token = (new Jwt(self::SECRET))->encode(['sub' => '7', 'role' => 'moderador']);
+        $request = new Request('GET', '/admin/users', '127.0.0.1', [], ['Authorization' => 'Bearer ' . $token]);
+
+        $user = $this->middleware()->authenticate($request, ['moderador', 'admin']);
+
+        $this->assertSame('moderador', $user->role);
+    }
+
+    public function testRejectsRoleOutsideTheAllowedSet(): void
+    {
+        $token = (new Jwt(self::SECRET))->encode(['sub' => '7', 'role' => 'user']);
+        $request = new Request('GET', '/admin/users', '127.0.0.1', [], ['Authorization' => 'Bearer ' . $token]);
+
+        $this->expectException(ForbiddenException::class);
+
+        $this->middleware()->authenticate($request, ['moderador', 'admin']);
     }
 }

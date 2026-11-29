@@ -11,6 +11,7 @@ use Core\Attributes\Router;
 use Core\Attributes\Validate;
 use Core\Database\Database;
 use Core\Exceptions\ConflictException;
+use Core\Exceptions\ForbiddenException;
 use Core\Exceptions\UnauthorizedException;
 use Core\Http\Response;
 use Core\Security\AuthenticatedUser;
@@ -67,6 +68,10 @@ class AuthController {
 
         if ($user === null || !password_verify($request->password, $user->passwordHash)) {
             throw new UnauthorizedException('Invalid credentials.');
+        }
+
+        if ($user->isBanned()) {
+            throw new ForbiddenException('This account has been banned.');
         }
 
         return Response::json($this->token($user), 200, 'Login successful.');

@@ -136,6 +136,10 @@ final class OpenApiGenerator
             $responses['401'] = $this->jsonResponse('Unauthenticated', self::ERROR_SCHEMA);
         }
 
+        if (($route['roles'] ?? []) !== []) {
+            $responses['403'] = $this->jsonResponse('Forbidden', self::ERROR_SCHEMA);
+        }
+
         if ($route['rateLimit'] !== null) {
             $responses['429'] = $this->jsonResponse('Too many requests', self::ERROR_SCHEMA);
         }

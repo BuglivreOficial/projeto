@@ -12,6 +12,7 @@ final class Route
      * @param array|null $rateLimit Rate limit values ([maxAttempts, window]) or null when unlimited
      * @param string|null $validation DTO class whose attributes validate the request body, or null when not validated
      * @param bool $auth Whether the route requires a valid bearer token
+     * @param string[] $roles Roles allowed to reach the route; empty means any authenticated user
      */
     public function __construct(
         string $path,
@@ -19,7 +20,8 @@ final class Route
         public readonly string $action,
         public readonly ?array $rateLimit = null,
         public readonly ?string $validation = null,
-        public readonly bool $auth = false
+        public readonly bool $auth = false,
+        public readonly array $roles = []
     ) {
         $this->path = '/' . trim($path, '/');
     }
@@ -70,6 +72,7 @@ final class Route
             'rateLimit' => $this->rateLimit,
             'validation' => $this->validation,
             'auth' => $this->auth,
+            'roles' => $this->roles,
         ];
     }
 
@@ -85,7 +88,8 @@ final class Route
             $data['action'],
             $data['rateLimit'],
             $data['validation'] ?? null,
-            (bool) ($data['auth'] ?? false)
+            (bool) ($data['auth'] ?? false),
+            $data['roles'] ?? []
         );
     }
 }

@@ -9,6 +9,16 @@ final class UserRepository
     public function __construct(private PDO $pdo) {}
 
     /**
+     * @return list<User> Every user ordered by id
+     */
+    public function all(): array
+    {
+        $statement = $this->pdo->query('SELECT * FROM users ORDER BY id');
+
+        return array_map(static fn (array $row): User => User::fromRow($row), $statement->fetchAll());
+    }
+
+    /**
      * @param int $id Primary key
      */
     public function findById(int $id): ?User
@@ -69,6 +79,41 @@ final class UserRepository
     }
 
     /**
+     * Update the editable fields of a user and return the stored record.
+     * @param int $id Primary key
+     * @param string $passwordHash Result of password_hash(), or null to keep the current one
+     */
+    public function update(
+        int $id,
+        string $name,
+        string $username,
+        string $email,
+        string $role,
+        ?string $passwordHash = null
+    ): User {
+        $statement = $this->pdo->prepare(
+            'UPDATE users
+             SET name = :name,
+                 username = :username,
+                 email = :email,
+                 role = :role,
+                 password_hash = COALESCE(:password_hash, password_hash)
+             WHERE id = :id'
+        );
+
+        $statement->execute([
+            'name' => $name,
+            'username' => $username,
+            'email' => $email,
+            'role' => $role,
+            'password_hash' => $passwordHash,
+            'id' => $id,
+        ]);
+
+        return $this->findById($id);
+    }
+
+    /**
      * Replace the password hash of a user.
      * @param int $id Primary key
      * @param string $passwordHash Result of password_hash()
@@ -81,6 +126,45 @@ final class UserRepository
             'password_hash' => $passwordHash,
             'id' => $id,
         ]);
+    }
+
+    /**
+     * Mark a user as banned and return the stored record.
+     * @param int $id Primary key
+     * @param string $bannedAt Ban timestamp, kept away from NOW() so the application timezone is authoritative
+     */
+    public function ban(int $id, string $bannedAt): User
+    {
+        $statement = $this->pdo->prepare('UPDATE users SET banned_at = :banned_at WHERE id = :id');
+
+        $statement->execute([
+            'banned_at' => $bannedAt,
+            'id' => $id,
+        ]);
+
+        return $this->findById($id);
+    }
+
+    /**
+     * Clear the ban of a user and return the stored record.
+     * @param int $id Primary key
+     */
+    public function unban(int $id): User
+    {
+        $statement = $this->pdo->prepare('UPDATE users SET banned_at = NULL WHERE id = :id');
+        $statement->execute(['id' => $id]);
+
+        return $this->findById($id);
+    }
+
+    /**
+     * Permanently remove a user.
+     * @param int $id Primary key
+     */
+    public function delete(int $id): void
+    {
+        $statement = $this->pdo->prepare('DELETE FROM users WHERE id = :id');
+        $statement->execute(['id' => $id]);
     }
 
     /**

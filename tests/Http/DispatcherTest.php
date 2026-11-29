@@ -2,6 +2,7 @@
 namespace Tests\Http;
 
 use Core\Attributes\Required;
+use Core\Exceptions\ForbiddenException;
 use Core\Exceptions\UnauthorizedException;
 use Core\Exceptions\ValidationException;
 use Core\Http\Dispatcher;
@@ -74,6 +75,17 @@ final class DispatcherTest extends TestCase
 
         $this->assertInstanceOf(AuthenticatedUser::class, DispatcherFixtureController::$user);
         $this->assertSame(7, DispatcherFixtureController::$user->id);
+    }
+
+    public function testThrowsWhenAuthenticatedRoleIsNotAllowed(): void
+    {
+        $token = (new Jwt(self::SECRET))->encode(['sub' => '7', 'email' => 'ana@example.com', 'role' => 'user']);
+        $route = new Route('/admin/users', DispatcherFixtureController::class, 'me', null, null, true, ['moderador', 'admin']);
+        $request = new Request('GET', '/admin/users', '127.0.0.1', [], ['Authorization' => 'Bearer ' . $token]);
+
+        $this->expectException(ForbiddenException::class);
+
+        (new Dispatcher(new Validator(), $this->authMiddleware()))->dispatch(new RouteMatch($route, []), $request);
     }
 
     public function testThrowsWhenTokenIsMissingOnProtectedRoute(): void

@@ -30,7 +30,7 @@ final class Dispatcher
         }
 
         if ($route->auth) {
-            $arguments = [$this->authenticatedUser($request), ...$arguments];
+            $arguments = [$this->authenticatedUser($request, $route->roles), ...$arguments];
         }
 
         $result = $controller->{$route->action}(...$arguments);
@@ -40,13 +40,14 @@ final class Dispatcher
 
     /**
      * Resolve the authenticated user, failing closed when the middleware was not wired.
+     * @param string[] $roles Roles allowed to reach the route; empty means any authenticated user
      */
-    private function authenticatedUser(Request $request): AuthenticatedUser
+    private function authenticatedUser(Request $request, array $roles): AuthenticatedUser
     {
         if ($this->auth === null) {
             throw new RuntimeException('The auth middleware is not configured.');
         }
 
-        return $this->auth->authenticate($request);
+        return $this->auth->authenticate($request, $roles);
     }
 }

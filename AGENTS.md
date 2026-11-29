@@ -215,6 +215,21 @@ public function me(AuthenticatedUser $user): Response
 - O `Request` carrega os headers e os expõe via `header(string $name): ?string` (case-insensitive).
 - O middleware é conectado no `Application` (`new Dispatcher(new Validator(), new AuthMiddleware(Jwt::fromEnvironment(), new TokenBlacklist($redis)))`).
 
+Para restringir por papel, informe `roles:` no atributo. O `AuthMiddleware` compara o claim `role` do token com a lista e responde `403` (`ForbiddenException`) quando o papel não está autorizado. Sem `roles` (lista vazia), qualquer usuário autenticado passa.
+
+```php
+#[Router('/admin/users', methods: ['GET'])]
+#[Auth(roles: ['moderador', 'admin'])] // vazio ⇒ qualquer token válido
+public function index(AuthenticatedUser $user): Response
+{
+    // ...
+}
+```
+
+- O `RouteLoader` resolve `roles` no build do cache; um `#[Auth]` no método tem prioridade sobre o `#[Auth]` da classe.
+- `Route::$roles` guarda os valores já processados; o `Dispatcher` os repassa para `AuthMiddleware::authenticate($request, $roles)`.
+- O `OpenApiGenerator` adiciona a resposta `403` quando a rota declara `roles`.
+
 ### Logout
 
 `POST /logout` exige `#[Auth]`. O `Core\Security\TokenBlacklist` grava `revoked-token:<tokenId>` no Redis com TTL até a expiração do token, e o `AuthMiddleware` rejeita tokens revogados com `401` — assim um JWT deixa de ser aceito antes do `exp` sem consultar o banco.
@@ -235,6 +250,27 @@ Endpoints públicos em `App\Controllers\Auth\PasswordResetController`:
 ### Migrations
 
 Toda alteração de tabela deve virar um **novo arquivo versionado** em `database/migrations/` (prefixo numérico sequencial, ex.: `002_...sql`). Nunca edite um migration já aplicado — crie o próximo. O schema fica em `database/migrations/`; aplique os `.sql` no MySQL antes de subir a aplicação.
+
+## Administração de usuários
+
+Endpoints protegidos em `App\Controllers\Admin\AdminUserController` (tag `Admin`). Moderadores podem **listar, criar, alterar, banir e desbanir** contas comuns; apenas administradores podem **deletar**, **conceder o papel `admin`** e **gerenciar outras contas de administrador**. Papéis fora da lista recebem `403`.
+
+| Rota | Papéis | Descrição |
+|---|---|---|
+| `GET /admin/users` | moderador, admin | Lista todos os usuários (sem o hash de senha). |
+| `POST /admin/users` | moderador, admin | Valida `CreateUserRequest`, garante e-mail/username únicos, grava a senha com `password_hash()` e responde `201`. Conflito responde `409`. Este é o único fluxo que pode atribuir papéis privilegiados. |
+| `PUT /admin/users/{id}` | moderador, admin | Atualização parcial via `UpdateUserRequest`: campos ausentes ficam inalterados; `password` só é trocado quando enviado. Conflito de e-mail/username responde `409`; usuário inexistente responde `404`. |
+| `POST /admin/users/{id}/ban` | moderador, admin | Grava `banned_at` (timestamp da aplicação) e responde `200`. |
+| `POST /admin/users/{id}/unban` | moderador, admin | Zera `banned_at` e responde `200`. |
+| `DELETE /admin/users/{id}` | admin | Remove o usuário permanentemente e responde `200`. |
+
+- O estado de ban vive na coluna `banned_at` (`NULL` = ativo), adicionada pelo migration `003_add_banned_at_to_users.sql`.
+- `POST /login` rejeita contas banidas com `403` (`ForbiddenException`) após conferir a senha.
+- **Escalada de privilégio**: o papel `admin` só pode ser atribuído por um administrador (`assertRoleIsAssignable`, responde `403`). Moderadores não conseguem criar nem promover administradores.
+- **Isolamento de administradores**: moderadores não podem alterar, banir nem desbanir contas com papel `admin` (`assertCanManageTarget`, responde `403`) — sem isso um moderador redefiniria a senha de um admin e assumiria a conta.
+- **Autoproteção**: ninguém pode banir nem deletar a própria conta (`assertIsNotSelf`, responde `403`).
+- Os papéis válidos ficam em `App\Models\User::ROLES`; o controller recebe o `UserRepository` por parâmetro opcional, mantendo-se instanciável sem argumentos.
+- `UserRepository::update()` mantém o hash atual quando `passwordHash` é `null` (`COALESCE`); `ban()`/`unban()` gravam/limpam `banned_at`; `findById()`/`all()` devolvem o usuário com `bannedAt`.
 
 ## Testes
 
