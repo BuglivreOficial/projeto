@@ -291,15 +291,16 @@ Endpoints protegidos em `App\Controllers\Admin\AdminCategoryController` (tag `Ad
 | Rota | Papéis | Descrição |
 |---|---|---|
 | `GET /admin/categories` | moderador, admin | Lista todas as categorias (ativas e inativas). |
-| `POST /admin/categories` | moderador, admin | Valida `CreateCategoryRequest` (`name` + `slug`), garante o `slug` único e responde `201`. Conflito responde `409`. |
-| `PUT /admin/categories/{id}` | moderador, admin | Atualização parcial via `UpdateCategoryRequest`: campos ausentes ficam inalterados. Conflito de `slug` responde `409`; categoria inexistente responde `404`. |
+| `POST /admin/categories` | moderador, admin | Valida `CreateCategoryRequest` (`name`) e responde `201` com a categoria criada. `name` já existente responde `409`. |
+| `PUT /admin/categories/{id}` | moderador, admin | Atualização parcial via `UpdateCategoryRequest`: o `name` ausente fica inalterado. `name` já usado por outra categoria responde `409`; categoria inexistente responde `404`. |
 | `POST /admin/categories/{id}/activate` | moderador, admin | Marca `is_active = 1` e responde `200`. |
 | `POST /admin/categories/{id}/deactivate` | moderador, admin | Marca `is_active = 0` e responde `200`. |
 | `DELETE /admin/categories/{id}` | admin | Remove a categoria permanentemente e responde `200`. |
 
-- O estado ativo vive na coluna `is_active` (`TINYINT(1)`, `1` = ativa), adicionada pelo migration `005_create_categories_table.sql`; `name` e `slug` são `VARCHAR(120)` e o `slug` tem índice único.
-- O `slug` é validado por `#[Regex]` (`/^[a-z0-9]+(?:-[a-z0-9]+)*$/D`) — minúsculas, dígitos e hífens.
-- `App\Repositories\CategoryRepository` expõe `all()`, `findById()`, `findBySlug()`, `create()`, `update()`, `activate()`, `deactivate()` e `delete()`; o controller recebe o repositório por parâmetro opcional, mantendo-se instanciável sem argumentos.
+- O estado ativo vive na coluna `is_active` (`TINYINT(1)`, `1` = ativa); `name` e `slug` são `VARCHAR(120)` e **ambos têm índice único** (`005_create_categories_table.sql` cria a tabela, `006_add_unique_name_to_categories.sql` adiciona a unicidade do `name`).
+- O `slug` é **gerado pelo sistema**, nunca aceito do cliente: `App\Models\Category::slugify()` normaliza o `name` (minúsculas, dígitos e hífens, com transliteração de acentos). Ao renomear, o `slug` é regenerado.
+- O `name` também é único e a checagem é **case/acento-insensível** — o mesmo `slug` normalizado é a chave, então `"Ação"` e `"AÇÃO"` colidem. `AdminCategoryController::assertNameIsAvailable()` responde `409` (`ConflictException`) em vez de gerar sufixo.
+- `App\Repositories\CategoryRepository` expõe `all()`, `findById()`, `findBySlug()`, `findByName()`, `create()`, `update()`, `activate()`, `deactivate()` e `delete()`; o controller recebe o repositório por parâmetro opcional, mantendo-se instanciável sem argumentos.
 - `App\Models\Category` expõe `id`, `name`, `slug` e `active` (`toArray()`), com `isActive()` para o estado atual.
 
 ## Testes

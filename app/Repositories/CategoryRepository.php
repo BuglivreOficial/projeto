@@ -41,9 +41,20 @@ final class CategoryRepository
     }
 
     /**
-     * Insert a category and return the stored record.
+     * Look up a category by name, case- and accent-insensitively: the derived slug is the
+     * normalized key, so "Ação" and "AÇÃO" resolve to the same category.
+     * @param string $name Category name
      */
-    public function create(string $name, string $slug): Category
+    public function findByName(string $name): ?Category
+    {
+        return $this->findBySlug(Category::slugify($name));
+    }
+
+    /**
+     * Insert a category, deriving its slug from the name, and return the stored record.
+     * Uniqueness is enforced by the caller and by the unique index on the slug column.
+     */
+    public function create(string $name): Category
     {
         $statement = $this->pdo->prepare(
             'INSERT INTO categories (name, slug) VALUES (:name, :slug)'
@@ -51,17 +62,17 @@ final class CategoryRepository
 
         $statement->execute([
             'name' => $name,
-            'slug' => $slug,
+            'slug' => Category::slugify($name),
         ]);
 
         return $this->findById((int) $this->pdo->lastInsertId());
     }
 
     /**
-     * Update the editable fields of a category and return the stored record.
+     * Update the name of a category and regenerate its slug, returning the stored record.
      * @param int $id Primary key
      */
-    public function update(int $id, string $name, string $slug): Category
+    public function update(int $id, string $name): Category
     {
         $statement = $this->pdo->prepare(
             'UPDATE categories SET name = :name, slug = :slug WHERE id = :id'
@@ -69,7 +80,7 @@ final class CategoryRepository
 
         $statement->execute([
             'name' => $name,
-            'slug' => $slug,
+            'slug' => Category::slugify($name),
             'id' => $id,
         ]);
 

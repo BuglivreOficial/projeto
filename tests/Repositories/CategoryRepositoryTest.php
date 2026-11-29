@@ -1,6 +1,7 @@
 <?php
 namespace Tests\Repositories;
 
+use App\Models\Category;
 use App\Repositories\CategoryRepository;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -26,9 +27,22 @@ final class CategoryRepositoryTest extends TestCase
         $this->repository = new CategoryRepository($pdo);
     }
 
-    public function testCreateReturnsStoredCategory(): void
+    public function testSlugifyDerivesSlugFromTheName(): void
     {
-        $category = $this->repository->create('Ação', 'acao');
+        $this->assertSame('acao', Category::slugify('Ação'));
+        $this->assertSame('manga-acao', Category::slugify('Mangá Ação!'));
+        $this->assertSame('categoria', Category::slugify('???'));
+    }
+
+    public function testSlugifyNormalizesCaseAndAccents(): void
+    {
+        $this->assertSame(Category::slugify('Ação'), Category::slugify('AÇÃO'));
+        $this->assertSame(Category::slugify('Café'), Category::slugify('CAFE'));
+    }
+
+    public function testCreateGeneratesSlugFromTheName(): void
+    {
+        $category = $this->repository->create('Ação');
 
         $this->assertSame(1, $category->id);
         $this->assertSame('Ação', $category->name);
@@ -36,17 +50,27 @@ final class CategoryRepositoryTest extends TestCase
         $this->assertTrue($category->isActive());
     }
 
+    public function testFindByNameMatchesIgnoringCaseAndAccents(): void
+    {
+        $this->repository->create('Ação');
+
+        $found = $this->repository->findByName('AÇÃO');
+
+        $this->assertNotNull($found);
+        $this->assertSame('Ação', $found->name);
+    }
+
     public function testAllReturnsEveryCategory(): void
     {
-        $this->repository->create('Ação', 'acao');
-        $this->repository->create('Romance', 'romance');
+        $this->repository->create('Ação');
+        $this->repository->create('Romance');
 
         $this->assertCount(2, $this->repository->all());
     }
 
     public function testFindBySlugReturnsCategory(): void
     {
-        $this->repository->create('Ação', 'acao');
+        $this->repository->create('Ação');
 
         $category = $this->repository->findBySlug('acao');
 
@@ -64,19 +88,28 @@ final class CategoryRepositoryTest extends TestCase
         $this->assertNull($this->repository->findById(999));
     }
 
-    public function testUpdateChangesNameAndSlug(): void
+    public function testUpdateRegeneratesTheSlugFromTheNewName(): void
     {
-        $category = $this->repository->create('Ação', 'acao');
+        $category = $this->repository->create('Ação');
 
-        $updated = $this->repository->update($category->id, 'Aventura', 'aventura');
+        $updated = $this->repository->update($category->id, 'Aventura');
 
         $this->assertSame('Aventura', $updated->name);
         $this->assertSame('aventura', $updated->slug);
     }
 
+    public function testUpdateKeepsItsOwnSlugWhenTheNameIsUnchanged(): void
+    {
+        $category = $this->repository->create('Ação');
+
+        $updated = $this->repository->update($category->id, 'Ação');
+
+        $this->assertSame('acao', $updated->slug);
+    }
+
     public function testDeactivateFlagsCategoryAsInactive(): void
     {
-        $category = $this->repository->create('Ação', 'acao');
+        $category = $this->repository->create('Ação');
 
         $deactivated = $this->repository->deactivate($category->id);
 
@@ -86,7 +119,7 @@ final class CategoryRepositoryTest extends TestCase
 
     public function testActivateFlagsCategoryAsActive(): void
     {
-        $category = $this->repository->create('Ação', 'acao');
+        $category = $this->repository->create('Ação');
         $this->repository->deactivate($category->id);
 
         $activated = $this->repository->activate($category->id);
@@ -96,7 +129,7 @@ final class CategoryRepositoryTest extends TestCase
 
     public function testDeleteRemovesTheCategory(): void
     {
-        $category = $this->repository->create('Ação', 'acao');
+        $category = $this->repository->create('Ação');
 
         $this->repository->delete($category->id);
 

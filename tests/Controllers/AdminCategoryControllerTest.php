@@ -36,7 +36,7 @@ final class AdminCategoryControllerTest extends TestCase
 
     public function testIndexListsEveryCategory(): void
     {
-        $this->categories->create('Ação', 'acao');
+        $this->categories->create('Ação');
 
         $response = $this->controller->index($this->moderator());
 
@@ -45,32 +45,43 @@ final class AdminCategoryControllerTest extends TestCase
         $this->assertSame('acao', $response->data()[0]['slug']);
     }
 
-    public function testStoreCreatesCategory(): void
+    public function testStoreCreatesCategoryWithGeneratedSlug(): void
     {
         $response = $this->controller->store($this->moderator(), $this->createRequest());
 
         $this->assertSame(201, $response->status());
+        $this->assertSame('Ação', $response->data()['name']);
         $this->assertSame('acao', $response->data()['slug']);
         $this->assertTrue($response->data()['active']);
-        $this->assertNotNull($this->categories->findBySlug('acao'));
     }
 
-    public function testStoreRejectsDuplicatedSlug(): void
+    public function testStoreRejectsDuplicatedName(): void
     {
-        $this->categories->create('Ação', 'acao');
+        $this->controller->store($this->moderator(), $this->createRequest());
 
         $this->expectException(ConflictException::class);
 
         $this->controller->store($this->moderator(), $this->createRequest());
     }
 
-    public function testUpdateChangesFields(): void
+    public function testStoreRejectsNameDifferingOnlyByCase(): void
     {
-        $category = $this->categories->create('Ação', 'acao');
+        $this->controller->store($this->moderator(), $this->createRequest());
+
+        $request = new CreateCategoryRequest();
+        $request->name = 'AÇÃO';
+
+        $this->expectException(ConflictException::class);
+
+        $this->controller->store($this->moderator(), $request);
+    }
+
+    public function testUpdateChangesNameAndRegeneratesSlug(): void
+    {
+        $category = $this->categories->create('Ação');
 
         $request = new UpdateCategoryRequest();
         $request->name = 'Aventura';
-        $request->slug = 'aventura';
 
         $response = $this->controller->update($this->moderator(), $request, (string) $category->id);
 
@@ -78,30 +89,40 @@ final class AdminCategoryControllerTest extends TestCase
         $this->assertSame('aventura', $response->data()['slug']);
     }
 
-    public function testUpdateKeepsFieldsWhenOmitted(): void
+    public function testUpdateWithoutNameKeepsTheCurrentName(): void
     {
-        $category = $this->categories->create('Ação', 'acao');
+        $category = $this->categories->create('Ação');
 
-        $request = new UpdateCategoryRequest();
-        $request->name = 'Aventura';
+        $response = $this->controller->update($this->moderator(), new UpdateCategoryRequest(), (string) $category->id);
 
-        $response = $this->controller->update($this->moderator(), $request, (string) $category->id);
-
-        $this->assertSame('Aventura', $response->data()['name']);
+        $this->assertSame('Ação', $response->data()['name']);
         $this->assertSame('acao', $response->data()['slug']);
     }
 
-    public function testUpdateRejectsSlugUsedByAnotherCategory(): void
+    public function testUpdateRejectsNameUsedByAnotherCategory(): void
     {
-        $first = $this->categories->create('Ação', 'acao');
-        $this->categories->create('Romance', 'romance');
+        $first = $this->categories->create('Ação');
+        $this->categories->create('Romance');
 
         $request = new UpdateCategoryRequest();
-        $request->slug = 'romance';
+        $request->name = 'Romance';
 
         $this->expectException(ConflictException::class);
 
         $this->controller->update($this->moderator(), $request, (string) $first->id);
+    }
+
+    public function testUpdateKeepsItsOwnName(): void
+    {
+        $category = $this->categories->create('Ação');
+
+        $request = new UpdateCategoryRequest();
+        $request->name = 'Ação';
+
+        $response = $this->controller->update($this->moderator(), $request, (string) $category->id);
+
+        $this->assertSame('Ação', $response->data()['name']);
+        $this->assertSame('acao', $response->data()['slug']);
     }
 
     public function testUpdateThrowsWhenCategoryDoesNotExist(): void
@@ -113,7 +134,7 @@ final class AdminCategoryControllerTest extends TestCase
 
     public function testDeactivateMarksCategoryAsInactive(): void
     {
-        $category = $this->categories->create('Ação', 'acao');
+        $category = $this->categories->create('Ação');
 
         $response = $this->controller->deactivate($this->moderator(), (string) $category->id);
 
@@ -123,7 +144,7 @@ final class AdminCategoryControllerTest extends TestCase
 
     public function testActivateMarksCategoryAsActive(): void
     {
-        $category = $this->categories->create('Ação', 'acao');
+        $category = $this->categories->create('Ação');
         $this->categories->deactivate($category->id);
 
         $response = $this->controller->activate($this->moderator(), (string) $category->id);
@@ -140,7 +161,7 @@ final class AdminCategoryControllerTest extends TestCase
 
     public function testDestroyRemovesTheCategory(): void
     {
-        $category = $this->categories->create('Ação', 'acao');
+        $category = $this->categories->create('Ação');
 
         $response = $this->controller->destroy($this->admin(), (string) $category->id);
 
@@ -159,7 +180,6 @@ final class AdminCategoryControllerTest extends TestCase
     {
         $request = new CreateCategoryRequest();
         $request->name = 'Ação';
-        $request->slug = 'acao';
 
         return $request;
     }

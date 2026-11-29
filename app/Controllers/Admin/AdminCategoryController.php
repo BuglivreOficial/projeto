@@ -46,11 +46,9 @@ final class AdminCategoryController
     #[Validate(CreateCategoryRequest::class)]
     public function store(AuthenticatedUser $user, CreateCategoryRequest $request): Response
     {
-        if ($this->categories->findBySlug($request->slug) !== null) {
-            throw new ConflictException('The slug is already in use.');
-        }
+        $this->assertNameIsAvailable($request->name);
 
-        $created = $this->categories->create($request->name, $request->slug);
+        $created = $this->categories->create($request->name);
 
         return Response::json($created->toArray(), 201, 'Category created.');
     }
@@ -61,14 +59,11 @@ final class AdminCategoryController
     public function update(AuthenticatedUser $user, UpdateCategoryRequest $request, string $id): Response
     {
         $target = $this->find($id);
+        $name = $request->name ?? $target->name;
 
-        $this->assertSlugIsAvailable($request->slug, $target);
+        $this->assertNameIsAvailable($name, $target->id);
 
-        $updated = $this->categories->update(
-            $target->id,
-            $request->name ?? $target->name,
-            $request->slug ?? $target->slug
-        );
+        $updated = $this->categories->update($target->id, $name);
 
         return Response::json($updated->toArray(), 200, 'Category updated.');
     }
@@ -119,18 +114,15 @@ final class AdminCategoryController
     }
 
     /**
-     * Reject a slug already used by another category.
+     * Reject a name already used by another category. The generated slug is the normalized key,
+     * so "Ação" and "AÇÃO" collide. The addressed category is ignored so an update keeps its name.
      */
-    private function assertSlugIsAvailable(?string $slug, Category $target): void
+    private function assertNameIsAvailable(string $name, ?int $ignoreId = null): void
     {
-        if ($slug === null || $slug === $target->slug) {
-            return;
-        }
+        $existing = $this->categories->findByName($name);
 
-        $existing = $this->categories->findBySlug($slug);
-
-        if ($existing !== null && $existing->id !== $target->id) {
-            throw new ConflictException('The slug is already in use.');
+        if ($existing !== null && $existing->id !== $ignoreId) {
+            throw new ConflictException('The category name is already taken.');
         }
     }
 }
