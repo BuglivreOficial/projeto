@@ -38,7 +38,7 @@ O cache de rotas (`cache/routes.php`) é gerado automaticamente e invalidado qua
 | `core/Database/` | Conexão PDO (`Database::connection()`) |
 | `core/Security/` | `Jwt` (assina/valida tokens via firebase/php-jwt), `AuthMiddleware`, `AuthenticatedUser`, `TokenBlacklist` (revogação no Redis) e `TokenVersionStore`/`TokenVersionGuard` (revogação em massa por versão de token) |
 | `core/Mail/` | `Mailer` (interface) e `SmtpMailer` (PHPMailer) para e-mails transacionais |
-| `core/Storage/` | `FileStorage` — armazena uploads localmente com nome aleatório e prefixo público |
+| `core/Storage/` | `FileStorage` — armazena uploads (imagens) localmente com nome aleatório e prefixo público; `CbzExtractor` — extrai de um `.cbz` (ZIP) apenas as imagens enumeradas, ordenadas pelo número |
 | `core/Exceptions/` | `HttpException` e derivadas |
 | `core/Support/` | Utilitários (`Str::slug()` — geração de slug usada por categorias, tipos e autores) |
 | `app/Controllers/` | Controllers da aplicação (namespace `App\Controllers\`) |
@@ -363,6 +363,25 @@ Endpoints protegidos em `App\Controllers\Admin\AdminMangaController` (tag `Admin
 - `author_id` e `categories` são validados quanto à existência (`assertAuthorIsValid`/`assertCategoriesAreValid`); autor/categoria inválidos, capa ausente ou capa de tipo não suportado respondem `422` (`ValidationException`).
 - `App\Repositories\MangaRepository` expõe `all()`, `findById()`, `findBySlug()`, `findByName()`, `create()`, `update()`, `activate()`, `deactivate()` e `delete()`; `create`, `update` e `delete` rodam em **transação** (as associações de categoria são sincronizadas de forma atômica com o mangá). `update()` só substitui as categorias quando a lista é enviada (`null` mantém as atuais).
 - O controller recebe `MangaRepository`, `AuthorRepository`, `CategoryRepository` e `FileStorage` por parâmetros opcionais, mantendo-se instanciável sem argumentos.
+
+## Administração de capítulos
+
+Endpoints protegidos em `App\Controllers\Admin\AdminChapterController` (tag `Admin`). Moderadores podem **listar, publicar e alterar** capítulos; apenas administradores podem **deletar**. Cada capítulo pertence a um mangá e é publicado por upload de um arquivo **`.cbz`**.
+
+| Rota | Papéis | Descrição |
+|---|---|---|
+| `GET /admin/mangas/{mangaId}/chapters` | moderador, admin | Lista os capítulos do mangá. Mangá inexistente responde `404`. |
+| `POST /admin/mangas/{mangaId}/chapters` | moderador, admin | Recebe `multipart/form-data` (`number`, `title`, `archive`), valida `CreateChapterRequest` e responde `201` com o capítulo e o `pages_count`. `number` já usado no mangá responde `409`. |
+| `PUT /admin/chapters/{id}` | moderador, admin | Atualização parcial via `UpdateChapterRequest`: campos ausentes ficam inalterados. `number` já usado por outro capítulo do mesmo mangá responde `409`; capítulo inexistente responde `404`. |
+| `DELETE /admin/chapters/{id}` | admin | Remove o capítulo e as páginas extraídas do disco, respondendo `200`. |
+
+- Schema em `012_create_chapters_table.sql`: `manga_id` (FK para `mangas` com `ON DELETE CASCADE`), `number` (`VARCHAR(50)`), `title` (`VARCHAR(180)`, nulo) e `pages_count` (`INT UNSIGNED`, quantas imagens foram guardadas). O índice `UNIQUE (manga_id, number)` impede dois capítulos com o mesmo número no mesmo mangá.
+- `number` é obrigatório e validado por `#[Regex('/^\d+(\.\d+)?$/')]` (aceita `12` e `12.5`); `title` é opcional. Não há `is_active`.
+- **Publicação por upload de `.cbz`**: o arquivo chega em `multipart/form-data` no campo `archive` e é lido pelo `Core\Storage\CbzExtractor`. Um `.cbz` é um ZIP; o extrator **só aproveita as imagens enumeradas** — mantém apenas imagens cujo **nome contém um número** (`001.jpg`, `page_02.png`) e as ordena por esse número, renomeando-as para uma sequência (`0001.jpg`, `0002.png`, …). Arquivos sem número (ex.: `capa.jpg`) e arquivos que não são imagem (ex.: `ComicInfo.xml`) são descartados. As páginas vão para `public/uploads/chapters/<id do capítulo>` e o `pages_count` registra quantas foram guardadas.
+- A validação de upload segue o padrão do mangá: `Core\Http\Request::file('archive')` devolve o `UploadedFile`, o controller recusa arquivo ausente, com falha de upload ou acima de 50 MB, e o `CbzExtractor` confere se o conteúdo é um ZIP legível. Arquivo ausente, inválido, grande demais ou **sem nenhuma página enumerada** responde `422` (`ValidationException`). Diretório e prefixo público vêm de `config/upload.php` (`UPLOAD_CHAPTERS_DIRECTORY`, `/uploads/chapters`).
+- Como a pasta das páginas é nomeada pelo **id do capítulo**, o fluxo de publicação é `create` → `extract` → `setPages`; se a extração falhar, o capítulo recém-criado é removido e nada fica no disco.
+- `App\Repositories\ChapterRepository` expõe `allByManga()`, `findById()`, `findByNumber()`, `create()`, `update()`, `setPages()` e `delete()`; o controller recebe `ChapterRepository`, `MangaRepository` e `CbzExtractor` por parâmetros opcionais, mantendo-se instanciável sem argumentos.
+- Ao deletar um mangá, o `ON DELETE CASCADE` remove as linhas dos capítulos, mas as pastas de páginas em disco não são removidas por esse caminho.
 
 ## Testes
 
