@@ -188,6 +188,7 @@ Endpoints em `App\Controllers\Auth\AuthController`:
 |---|---|
 | `POST /register` | Valida o corpo, garante e-mail/username únicos, grava a senha com `password_hash()` e devolve `201` com o usuário e um token. Conflito responde `409`. O `role` **não** vem do cliente — o cadastro sempre cria usuário com papel `user`; papéis privilegiados são concedidos fora do fluxo público. |
 | `POST /login` | Recebe `identifier` (e-mail **ou** username) + `password`, busca o usuário pela coluna correspondente (`@` presente ⇒ e-mail, senão username), confere com `password_verify()` e devolve `200` com o usuário e um token. Credenciais inválidas respondem `401`. |
+| `GET /me` | Rota protegida (`#[Auth]`) que valida o token apresentado e devolve `200` com a identidade do portador (`id`, `email`, `role`). Sem token válido responde `401`. |
 | `POST /logout` | Rota protegida (`#[Auth]`) que revoga o token apresentado e responde `200`. |
 
 - Senhas **nunca** são armazenadas em texto puro — a coluna é `password_hash` (bcrypt) e o hash não aparece nas respostas (`User::toArray()`).

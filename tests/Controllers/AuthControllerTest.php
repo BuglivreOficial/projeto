@@ -146,6 +146,14 @@ final class AuthControllerTest extends TestCase
         $this->controller->login($this->loginRequest());
     }
 
+    public function testMeReturnsTheAuthenticatedIdentity(): void
+    {
+        $response = $this->controller->me(new AuthenticatedUser(1, 'ana@example.com', 'user', 'token-id', time() + 60));
+
+        $this->assertSame(200, $response->status());
+        $this->assertSame(['id' => 1, 'email' => 'ana@example.com', 'role' => 'user'], $response->data());
+    }
+
     public function testLogoutRevokesThePresentedToken(): void
     {
         $redis = new FakeRedis();

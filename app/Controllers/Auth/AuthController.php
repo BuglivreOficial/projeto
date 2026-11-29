@@ -77,6 +77,12 @@ class AuthController {
         return Response::json($this->token($user), 200, 'Login successful.');
     }
 
+    #[Router('/me', methods: ['GET'])]
+    #[Auth]
+    public function me(AuthenticatedUser $user): Response {
+        return Response::json($user->toArray(), 200, 'Authenticated.');
+    }
+
     #[Router('/logout', methods: ['POST'])]
     #[Auth]
     public function logout(AuthenticatedUser $user): Response {
