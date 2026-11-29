@@ -8,8 +8,10 @@ use Core\Security\AuthenticatedUser;
 use Core\Security\AuthMiddleware;
 use Core\Security\Jwt;
 use Core\Security\TokenBlacklist;
+use Core\Security\TokenVersionGuard;
 use PHPUnit\Framework\TestCase;
 use Tests\Support\FakeRedis;
+use Tests\Support\FakeTokenVersionStore;
 
 final class AuthMiddlewareTest extends TestCase
 {
@@ -91,6 +93,34 @@ final class AuthMiddlewareTest extends TestCase
         $this->expectException(UnauthorizedException::class);
 
         (new AuthMiddleware(new Jwt(self::SECRET), $blacklist))->authenticate($request);
+    }
+
+    public function testAcceptsTokenMatchingTheCurrentVersion(): void
+    {
+        $store = new FakeTokenVersionStore();
+        $store->versions[7] = 0;
+
+        $guard = new TokenVersionGuard(new FakeRedis(), $store);
+        $token = (new Jwt(self::SECRET))->encode(['sub' => '7', 'role' => 'user', 'ver' => 0]);
+        $request = new Request('GET', '/me', '127.0.0.1', [], ['Authorization' => 'Bearer ' . $token]);
+
+        $user = (new AuthMiddleware(new Jwt(self::SECRET), null, $guard))->authenticate($request);
+
+        $this->assertSame(7, $user->id);
+    }
+
+    public function testRejectsTokenWithAStaleVersion(): void
+    {
+        $store = new FakeTokenVersionStore();
+        $store->versions[7] = 1;
+
+        $guard = new TokenVersionGuard(new FakeRedis(), $store);
+        $token = (new Jwt(self::SECRET))->encode(['sub' => '7', 'role' => 'admin', 'ver' => 0]);
+        $request = new Request('GET', '/me', '127.0.0.1', [], ['Authorization' => 'Bearer ' . $token]);
+
+        $this->expectException(UnauthorizedException::class);
+
+        (new AuthMiddleware(new Jwt(self::SECRET), null, $guard))->authenticate($request);
     }
 
     public function testAcceptsRoleListedInTheAllowedSet(): void

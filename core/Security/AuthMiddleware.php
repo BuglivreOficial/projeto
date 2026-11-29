@@ -10,7 +10,8 @@ final class AuthMiddleware
 {
     public function __construct(
         private Jwt $jwt,
-        private ?TokenBlacklist $blacklist = null
+        private ?TokenBlacklist $blacklist = null,
+        private ?TokenVersionGuard $tokenVersion = null
     ) {}
 
     /**
@@ -38,6 +39,11 @@ final class AuthMiddleware
 
         if ($this->blacklist !== null && $this->blacklist->isRevoked($tokenId)) {
             throw new UnauthorizedException('Token has been revoked.');
+        }
+
+        if ($this->tokenVersion !== null
+            && !$this->tokenVersion->isCurrent((int) ($claims['sub'] ?? 0), (int) ($claims['ver'] ?? 0))) {
+            throw new UnauthorizedException('Token is no longer valid.');
         }
 
         $user = new AuthenticatedUser(

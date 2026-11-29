@@ -95,6 +95,7 @@ class AuthController {
                 'sub' => (string) $user->id,
                 'email' => $user->email,
                 'role' => $user->role,
+                'ver' => $user->tokenVersion,
             ]),
         ];
     }

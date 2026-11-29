@@ -36,7 +36,7 @@ O cache de rotas (`cache/routes.php`) é gerado automaticamente e invalidado qua
 | `core/Validation/` | `Rule` (interface) e `Validator` |
 | `core/Docs/` | `OpenApiGenerator` — monta o documento OpenAPI a partir das rotas |
 | `core/Database/` | Conexão PDO (`Database::connection()`) |
-| `core/Security/` | `Jwt` (assina/valida tokens via firebase/php-jwt), `AuthMiddleware`, `AuthenticatedUser` e `TokenBlacklist` (revogação no Redis) |
+| `core/Security/` | `Jwt` (assina/valida tokens via firebase/php-jwt), `AuthMiddleware`, `AuthenticatedUser`, `TokenBlacklist` (revogação no Redis) e `TokenVersionStore`/`TokenVersionGuard` (revogação em massa por versão de token) |
 | `core/Mail/` | `Mailer` (interface) e `SmtpMailer` (PHPMailer) para e-mails transacionais |
 | `core/Exceptions/` | `HttpException` e derivadas |
 | `app/Controllers/` | Controllers da aplicação (namespace `App\Controllers\`) |
@@ -191,7 +191,7 @@ Endpoints em `App\Controllers\Auth\AuthController`:
 | `POST /logout` | Rota protegida (`#[Auth]`) que revoga o token apresentado e responde `200`. |
 
 - Senhas **nunca** são armazenadas em texto puro — a coluna é `password_hash` (bcrypt) e o hash não aparece nas respostas (`User::toArray()`).
-- O token é um **JWT HS256** assinado por `Core\Security\Jwt`, com os claims `sub` (id), `email` e `role`, além de `iat`/`exp`.
+- O token é um **JWT HS256** assinado por `Core\Security\Jwt`, com os claims `sub` (id), `email`, `role` e `ver` (versão do token), além de `iat`/`exp`.
 - Configuração via `.env`: `JWT_SECRET` (mínimo de 32 bytes para HS256) e `JWT_TTL` (segundos).
 - Persistência em `App\Repositories\UserRepository` sobre `PDO` (`Core\Database\Database::connection()`). O controller recebe as dependências por parâmetro opcional, mantendo-se instanciável sem argumentos.
 
@@ -234,6 +234,16 @@ public function index(AuthenticatedUser $user): Response
 
 `POST /logout` exige `#[Auth]`. O `Core\Security\TokenBlacklist` grava `revoked-token:<tokenId>` no Redis com TTL até a expiração do token, e o `AuthMiddleware` rejeita tokens revogados com `401` — assim um JWT deixa de ser aceito antes do `exp` sem consultar o banco.
 
+### Revogação em massa (versão de token)
+
+Como o JWT é stateless, mudar o papel de um usuário (ex.: rebaixar um `admin` para `user`) **não** invalida o token que ele já possui: o claim `role` continuaria concedendo acesso até o `exp`. Para fechar isso, cada usuário tem um contador `token_version` (coluna em `users`, migration `004_add_token_version_to_users.sql`), assinado no token como claim `ver`.
+
+- `App\Repositories\UserRepository` implementa `Core\Security\TokenVersionStore` (`versionOf()`/`bump()`); o `bump()` executa `token_version = token_version + 1`.
+- `Core\Security\TokenVersionGuard` valida o `ver` do token contra a versão atual, com a versão cacheada no Redis (`token-version:<id>`, TTL de 1 hora) para evitar um hit no banco a cada requisição. O `bump()` incrementa no banco e **apaga** a entrada do cache; a próxima requisição recarrega o valor novo.
+- O `AuthMiddleware` recebe o guard como terceiro argumento opcional e responde `401` quando o `ver` do token não bate (`isCurrent()`); a checagem só ocorre quando o guard está conectado.
+- O guard é disparado sempre que um token antigo deve parar de valer: **mudança de papel** e **troca de senha** (`AdminUserController::update` só quando o papel muda ou a senha é enviada), **ban**/**unban** (`AdminUserController`) e **reset de senha** (`PasswordResetController::reset`).
+- Wiring em `Core\Application`: `new TokenVersionGuard($redis, new UserRepository(Database::connection()))` injetado no `AuthMiddleware`, ao lado do `TokenBlacklist`.
+
 ### Reset de senha
 
 Endpoints públicos em `App\Controllers\Auth\PasswordResetController`:
@@ -243,7 +253,7 @@ Endpoints públicos em `App\Controllers\Auth\PasswordResetController`:
 | `POST /password/forgot` | Valida o e-mail (`ForgotPasswordRequest`), gera um token aleatório, guarda apenas o `sha256` em `password_resets` (TTL de 1 hora) e envia o token por e-mail. Responde `200` **sempre** (mesmo para e-mail inexistente) para evitar enumeração de usuários. Rate limit 5/60s. |
 | `POST /password/reset` | Valida `token` + `password` (`ResetPasswordRequest`), troca a senha com `password_hash()` quando o token é válido e não expirado e consome o token. Token inválido/expirado responde `422`. Rate limit 5/60s. |
 
-- Persistência em `App\Repositories\PasswordResetRepository`; a troca de senha usa `UserRepository::updatePassword()`.
+- Persistência em `App\Repositories\PasswordResetRepository`; a troca de senha usa `UserRepository::updatePassword()` e incrementa a versão de token do usuário, revogando qualquer sessão já autenticada.
 - O `expires_at` é sempre gravado e lido pelo PHP (`date()`/`strtotime()`), no mesmo fuso da aplicação — ao inserir tokens manualmente, **não** use `NOW()` do MySQL (fusos diferentes fazem o token nascer expirado).
 - Envio pelo `Core\Mail\Mailer` (implementação `SmtpMailer` sobre PHPMailer), configurado em `config/mail.php` e pelas variáveis `MAIL_*` do `.env`.
 
@@ -264,13 +274,14 @@ Endpoints protegidos em `App\Controllers\Admin\AdminUserController` (tag `Admin`
 | `POST /admin/users/{id}/unban` | moderador, admin | Zera `banned_at` e responde `200`. |
 | `DELETE /admin/users/{id}` | admin | Remove o usuário permanentemente e responde `200`. |
 
-- O estado de ban vive na coluna `banned_at` (`NULL` = ativo), adicionada pelo migration `003_add_banned_at_to_users.sql`.
+- O estado de ban vive na coluna `banned_at` (`NULL` = ativo), adicionada pelo migration `003_add_banned_at_to_users.sql`. Banir e desbanir também incrementam a versão de token do alvo, revogando os tokens já emitidos.
 - `POST /login` rejeita contas banidas com `403` (`ForbiddenException`) após conferir a senha.
 - **Escalada de privilégio**: o papel `admin` só pode ser atribuído por um administrador (`assertRoleIsAssignable`, responde `403`). Moderadores não conseguem criar nem promover administradores.
 - **Isolamento de administradores**: moderadores não podem alterar, banir nem desbanir contas com papel `admin` (`assertCanManageTarget`, responde `403`) — sem isso um moderador redefiniria a senha de um admin e assumiria a conta.
 - **Autoproteção**: ninguém pode banir nem deletar a própria conta (`assertIsNotSelf`, responde `403`).
 - Os papéis válidos ficam em `App\Models\User::ROLES`; o controller recebe o `UserRepository` por parâmetro opcional, mantendo-se instanciável sem argumentos.
 - `UserRepository::update()` mantém o hash atual quando `passwordHash` é `null` (`COALESCE`); `ban()`/`unban()` gravam/limpam `banned_at`; `findById()`/`all()` devolvem o usuário com `bannedAt`.
+- `AdminUserController::update` incrementa a versão de token do alvo quando o papel muda ou uma nova senha é enviada — assim um rebaixamento (ex.: `admin` → `user`) revoga na hora o token antigo; mudanças puramente cadastrais (nome, e-mail, username) mantêm as sessões.
 
 ## Testes
 

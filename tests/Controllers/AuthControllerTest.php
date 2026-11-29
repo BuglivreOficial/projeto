@@ -24,7 +24,8 @@ final class AuthControllerTest extends TestCase
         email TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL,
-        banned_at TEXT NULL
+        banned_at TEXT NULL,
+        token_version INTEGER NOT NULL DEFAULT 0
     )';
 
     private AuthController $controller;
@@ -59,6 +60,7 @@ final class AuthControllerTest extends TestCase
         $this->assertSame('1', $claims['sub']);
         $this->assertSame('ana@example.com', $claims['email']);
         $this->assertSame('user', $claims['role']);
+        $this->assertSame(0, $claims['ver']);
 
         $stored = $this->users->findByEmail('ana@example.com');
         $this->assertNotNull($stored);

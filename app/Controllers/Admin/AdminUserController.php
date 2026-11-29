@@ -14,6 +14,7 @@ use Core\Exceptions\ForbiddenException;
 use Core\Exceptions\NotFoundException;
 use Core\Http\Response;
 use Core\Security\AuthenticatedUser;
+use Core\Security\TokenVersionGuard;
 
 /**
  * User administration. Moderators may list, create, update, ban and unban regular accounts;
@@ -25,13 +26,15 @@ final class AdminUserController
     private const MANAGERS = [User::ROLE_MODERATOR, User::ROLE_ADMIN];
 
     private UserRepository $users;
+    private TokenVersionGuard $versions;
 
     /**
-     * Dependencies default to the real ones; the optional argument keeps the controller testable.
+     * Dependencies default to the real ones; the optional arguments keep the controller testable.
      */
-    public function __construct(?UserRepository $users = null)
+    public function __construct(?UserRepository $users = null, ?TokenVersionGuard $versions = null)
     {
         $this->users = $users ?? new UserRepository(Database::connection());
+        $this->versions = $versions ?? TokenVersionGuard::fromEnvironment($this->users);
     }
 
     #[Router('/admin/users', methods: ['GET'])]
@@ -91,6 +94,11 @@ final class AdminUserController
             $request->password !== null ? password_hash($request->password, PASSWORD_DEFAULT) : null
         );
 
+        // A role or password change must revoke the tokens already issued to the user.
+        if ($updated->role !== $target->role || $request->password !== null) {
+            $this->versions->bump($target->id);
+        }
+
         return Response::json($updated->toArray(), 200, 'User updated.');
     }
 
@@ -103,6 +111,7 @@ final class AdminUserController
         $this->assertIsNotSelf($user, $target, 'ban');
 
         $banned = $this->users->ban($target->id, date('Y-m-d H:i:s'));
+        $this->versions->bump($target->id);
 
         return Response::json($banned->toArray(), 200, 'User banned.');
     }
@@ -115,6 +124,7 @@ final class AdminUserController
         $this->assertCanManageTarget($user, $target);
 
         $unbanned = $this->users->unban($target->id);
+        $this->versions->bump($target->id);
 
         return Response::json($unbanned->toArray(), 200, 'User unbanned.');
     }

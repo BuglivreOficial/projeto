@@ -13,6 +13,7 @@ use Core\Exceptions\ValidationException;
 use Core\Http\Response;
 use Core\Mail\Mailer;
 use Core\Mail\SmtpMailer;
+use Core\Security\TokenVersionGuard;
 
 class PasswordResetController {
     /** Lifetime of a reset token, in seconds. */
@@ -21,6 +22,7 @@ class PasswordResetController {
     private UserRepository $users;
     private PasswordResetRepository $resets;
     private Mailer $mailer;
+    private TokenVersionGuard $versions;
 
     /**
      * Dependencies default to the real ones; optional arguments keep the controller testable.
@@ -28,11 +30,13 @@ class PasswordResetController {
     public function __construct(
         ?UserRepository $users = null,
         ?PasswordResetRepository $resets = null,
-        ?Mailer $mailer = null
+        ?Mailer $mailer = null,
+        ?TokenVersionGuard $versions = null
     ) {
         $this->users = $users ?? new UserRepository(Database::connection());
         $this->resets = $resets ?? new PasswordResetRepository(Database::connection());
         $this->mailer = $mailer ?? SmtpMailer::fromConfig();
+        $this->versions = $versions ?? TokenVersionGuard::fromEnvironment($this->users);
     }
 
     #[Router('/password/forgot', methods: ['POST'])]
@@ -70,6 +74,7 @@ class PasswordResetController {
 
         $this->users->updatePassword($user->id, password_hash($request->password, PASSWORD_DEFAULT));
         $this->resets->deleteByEmail($user->email);
+        $this->versions->bump($user->id);
 
         return Response::json(null, 200, 'Password updated.');
     }

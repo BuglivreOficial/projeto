@@ -2,9 +2,10 @@
 namespace App\Repositories;
 
 use App\Models\User;
+use Core\Security\TokenVersionStore;
 use PDO;
 
-final class UserRepository
+final class UserRepository implements TokenVersionStore
 {
     public function __construct(private PDO $pdo) {}
 
@@ -164,6 +165,32 @@ final class UserRepository
     public function delete(int $id): void
     {
         $statement = $this->pdo->prepare('DELETE FROM users WHERE id = :id');
+        $statement->execute(['id' => $id]);
+    }
+
+    /**
+     * @param int $id Primary key of the user
+     */
+    public function versionOf(int $id): ?int
+    {
+        $statement = $this->pdo->prepare('SELECT token_version FROM users WHERE id = :id LIMIT 1');
+        $statement->execute(['id' => $id]);
+
+        $row = $statement->fetch();
+
+        return $row === false ? null : (int) $row['token_version'];
+    }
+
+    /**
+     * Increment the token version of a user, invalidating every token issued so far.
+     * @param int $id Primary key of the user
+     */
+    public function bump(int $id): void
+    {
+        $statement = $this->pdo->prepare(
+            'UPDATE users SET token_version = token_version + 1 WHERE id = :id'
+        );
+
         $statement->execute(['id' => $id]);
     }
 

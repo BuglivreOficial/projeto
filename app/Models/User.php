@@ -18,6 +18,7 @@ final class User
      * @param string $role Access level
      * @param string $passwordHash Hashed password (never exposed in responses)
      * @param string|null $bannedAt Timestamp of the ban, or null when the account is active
+     * @param int $tokenVersion Generation of the issued tokens; bumped to revoke every existing token
      */
     public function __construct(
         public readonly int $id,
@@ -26,7 +27,8 @@ final class User
         public readonly string $email,
         public readonly string $role,
         public readonly string $passwordHash,
-        public readonly ?string $bannedAt = null
+        public readonly ?string $bannedAt = null,
+        public readonly int $tokenVersion = 0
     ) {}
 
     /**
@@ -42,7 +44,8 @@ final class User
             (string) $row['email'],
             (string) $row['role'],
             (string) $row['password_hash'],
-            isset($row['banned_at']) ? (string) $row['banned_at'] : null
+            isset($row['banned_at']) ? (string) $row['banned_at'] : null,
+            isset($row['token_version']) ? (int) $row['token_version'] : 0
         );
     }
 

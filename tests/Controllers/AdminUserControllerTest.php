@@ -9,8 +9,10 @@ use Core\Exceptions\ConflictException;
 use Core\Exceptions\ForbiddenException;
 use Core\Exceptions\NotFoundException;
 use Core\Security\AuthenticatedUser;
+use Core\Security\TokenVersionGuard;
 use PDO;
 use PHPUnit\Framework\TestCase;
+use Tests\Support\FakeRedis;
 
 final class AdminUserControllerTest extends TestCase
 {
@@ -21,7 +23,8 @@ final class AdminUserControllerTest extends TestCase
         email TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL,
-        banned_at TEXT NULL
+        banned_at TEXT NULL,
+        token_version INTEGER NOT NULL DEFAULT 0
     )';
 
     private UserRepository $users;
@@ -35,7 +38,10 @@ final class AdminUserControllerTest extends TestCase
         $pdo->exec(self::SCHEMA);
 
         $this->users = new UserRepository($pdo);
-        $this->controller = new AdminUserController($this->users);
+        $this->controller = new AdminUserController(
+            $this->users,
+            new TokenVersionGuard(new FakeRedis(), $this->users)
+        );
 
         $this->users->create('Ana Souza', 'ana_souza', 'ana@example.com', password_hash('secret123', PASSWORD_DEFAULT), 'user');
     }
@@ -105,6 +111,33 @@ final class AdminUserControllerTest extends TestCase
         $this->controller->update($this->moderator(), $request, '1');
 
         $this->assertTrue(password_verify('new-secret-123', $this->users->findById(1)->passwordHash));
+    }
+
+    public function testUpdateRevokesTokensWhenTheRoleChanges(): void
+    {
+        $request = new UpdateUserRequest();
+        $request->role = 'admin';
+
+        $this->controller->update($this->admin(), $request, '1');
+
+        $this->assertSame(1, $this->users->versionOf(1));
+    }
+
+    public function testUpdateKeepsTokensWhenRoleAndPasswordAreUnchanged(): void
+    {
+        $request = new UpdateUserRequest();
+        $request->name = 'Ana Maria';
+
+        $this->controller->update($this->moderator(), $request, '1');
+
+        $this->assertSame(0, $this->users->versionOf(1));
+    }
+
+    public function testBanRevokesTokens(): void
+    {
+        $this->controller->ban($this->moderator(), '1');
+
+        $this->assertSame(1, $this->users->versionOf(1));
     }
 
     public function testUpdateRejectsEmailUsedByAnotherUser(): void

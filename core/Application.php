@@ -1,6 +1,8 @@
 <?php
 namespace Core;
 
+use App\Repositories\UserRepository;
+use Core\Database\Database;
 use Core\Http\Dispatcher;
 use Core\Http\ExceptionHandler;
 use Core\Http\RateLimiter;
@@ -11,6 +13,7 @@ use Core\Http\Router;
 use Core\Security\AuthMiddleware;
 use Core\Security\Jwt;
 use Core\Security\TokenBlacklist;
+use Core\Security\TokenVersionGuard;
 use Core\Validation\Validator;
 use Dotenv\Dotenv;
 use Predis\Client;
@@ -36,9 +39,15 @@ final class Application
     {
         $redis = new Client($this->config->get('redis'));
 
+        $guarded = new AuthMiddleware(
+            Jwt::fromEnvironment(),
+            new TokenBlacklist($redis),
+            new TokenVersionGuard($redis, new UserRepository(Database::connection()))
+        );
+
         $router = new Router(
             new RouteLoader($this->basePath . '/app/Controllers', new RouteCache($this->basePath . '/cache/routes.php')),
-            new Dispatcher(new Validator(), new AuthMiddleware(Jwt::fromEnvironment(), new TokenBlacklist($redis))),
+            new Dispatcher(new Validator(), $guarded),
             new RateLimiter($redis)
         );
 

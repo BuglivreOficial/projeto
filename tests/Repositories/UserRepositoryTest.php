@@ -22,7 +22,8 @@ final class UserRepositoryTest extends TestCase
                 email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL,
-                banned_at TEXT NULL
+                banned_at TEXT NULL,
+                token_version INTEGER NOT NULL DEFAULT 0
             )'
         );
 
@@ -79,5 +80,27 @@ final class UserRepositoryTest extends TestCase
 
         $this->assertArrayNotHasKey('password_hash', $user->toArray());
         $this->assertArrayNotHasKey('passwordHash', $user->toArray());
+    }
+
+    public function testVersionOfStartsAtZero(): void
+    {
+        $user = $this->repository->create('Ana Souza', 'ana_souza', 'ana@example.com', 'hashed', 'user');
+
+        $this->assertSame(0, $this->repository->versionOf($user->id));
+    }
+
+    public function testVersionOfReturnsNullForMissingUser(): void
+    {
+        $this->assertNull($this->repository->versionOf(999));
+    }
+
+    public function testBumpIncrementsTheTokenVersion(): void
+    {
+        $user = $this->repository->create('Ana Souza', 'ana_souza', 'ana@example.com', 'hashed', 'user');
+
+        $this->repository->bump($user->id);
+        $this->repository->bump($user->id);
+
+        $this->assertSame(2, $this->repository->versionOf($user->id));
     }
 }

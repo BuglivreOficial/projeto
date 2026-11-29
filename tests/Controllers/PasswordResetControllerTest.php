@@ -7,9 +7,11 @@ use App\Repositories\UserRepository;
 use App\Requests\ForgotPasswordRequest;
 use App\Requests\ResetPasswordRequest;
 use Core\Exceptions\ValidationException;
+use Core\Security\TokenVersionGuard;
 use PDO;
 use PHPUnit\Framework\TestCase;
 use Tests\Support\ArrayMailer;
+use Tests\Support\FakeRedis;
 
 final class PasswordResetControllerTest extends TestCase
 {
@@ -20,7 +22,8 @@ final class PasswordResetControllerTest extends TestCase
         email TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
         role TEXT NOT NULL,
-        banned_at TEXT NULL
+        banned_at TEXT NULL,
+        token_version INTEGER NOT NULL DEFAULT 0
     )';
 
     private const RESETS_SCHEMA = 'CREATE TABLE password_resets (
@@ -47,7 +50,12 @@ final class PasswordResetControllerTest extends TestCase
         $this->users = new UserRepository($pdo);
         $this->resets = new PasswordResetRepository($pdo);
         $this->mailer = new ArrayMailer();
-        $this->controller = new PasswordResetController($this->users, $this->resets, $this->mailer);
+        $this->controller = new PasswordResetController(
+            $this->users,
+            $this->resets,
+            $this->mailer,
+            new TokenVersionGuard(new FakeRedis(), $this->users)
+        );
 
         $this->users->create(
             'Ana Souza',
@@ -90,6 +98,16 @@ final class PasswordResetControllerTest extends TestCase
         $user = $this->users->findByEmail('ana@example.com');
         $this->assertTrue(password_verify('new-secret-123', $user->passwordHash));
         $this->assertNull($this->resets->emailForValidToken(hash('sha256', $token)));
+    }
+
+    public function testResetRevokesPreviouslyIssuedTokens(): void
+    {
+        $this->controller->forgot($this->forgotRequest('ana@example.com'));
+        $token = $this->tokenFrom($this->mailer->sent[0]['html']);
+
+        $this->controller->reset($this->resetRequest($token, 'new-secret-123'));
+
+        $this->assertSame(1, $this->users->versionOf(1));
     }
 
     public function testResetRejectsUnknownToken(): void
