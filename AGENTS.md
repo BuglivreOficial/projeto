@@ -32,19 +32,21 @@ O cache de rotas (`cache/routes.php`) é gerado automaticamente e invalidado qua
 | `public/index.php` | Front controller (front controller único) |
 | `core/` | Infraestrutura (namespace `Core\`) |
 | `core/Attributes/` | Atributos: `Router`, `RateLimit`, `Validate`, `Auth` e regras de validação |
-| `core/Http/` | `Router`, `Dispatcher`, `Request`, `Response`, cache e rate limit |
+| `core/Http/` | `Router`, `Dispatcher`, `Request` (com os arquivos enviados), `UploadedFile`, `Response`, cache e rate limit |
 | `core/Validation/` | `Rule` (interface) e `Validator` |
 | `core/Docs/` | `OpenApiGenerator` — monta o documento OpenAPI a partir das rotas |
 | `core/Database/` | Conexão PDO (`Database::connection()`) |
 | `core/Security/` | `Jwt` (assina/valida tokens via firebase/php-jwt), `AuthMiddleware`, `AuthenticatedUser`, `TokenBlacklist` (revogação no Redis) e `TokenVersionStore`/`TokenVersionGuard` (revogação em massa por versão de token) |
 | `core/Mail/` | `Mailer` (interface) e `SmtpMailer` (PHPMailer) para e-mails transacionais |
+| `core/Storage/` | `FileStorage` — armazena uploads localmente com nome aleatório e prefixo público |
 | `core/Exceptions/` | `HttpException` e derivadas |
+| `core/Support/` | Utilitários (`Str::slug()` — geração de slug usada por categorias, tipos e autores) |
 | `app/Controllers/` | Controllers da aplicação (namespace `App\Controllers\`) |
 | `app/Requests/` | DTOs de entrada com as regras de validação (namespace `App\Requests\`) |
 | `app/Models/` | Entidades (namespace `App\Models\`) |
 | `app/Repositories/` | Persistência em MySQL (namespace `App\Repositories\`) |
 | `database/migrations/` | Schema SQL versionado |
-| `config/` | Configurações (`app`, `redis`, `database`, `mail`, `docs`) |
+| `config/` | Configurações (`app`, `redis`, `database`, `mail`, `docs`, `upload`) |
 | `tests/` | Testes PHPUnit (namespace `Tests\`) |
 
 ## Ciclo de uma requisição
@@ -52,7 +54,7 @@ O cache de rotas (`cache/routes.php`) é gerado automaticamente e invalidado qua
 1. `public/index.php` → autoload do Composer + `Application::run()`
 2. `Application` carrega o `.env` (phpdotenv) e as configs, monta `Router` e `ExceptionHandler`
 3. `Router::handle()` faz o match, aplica o rate limit e chama o `Dispatcher` com o `Request`
-4. `Dispatcher` aplica o `#[Auth]` (valida o token e injeta `AuthenticatedUser`), valida o body quando a rota declara `#[Validate]` (`Validator::validated()` lança `ValidationException` em caso de erro) e injeta o DTO; a ordem dos argumentos é `AuthenticatedUser` → DTO → placeholders da rota
+4. `Dispatcher` aplica o `#[Auth]` (valida o token e injeta `AuthenticatedUser`), valida o body quando a rota declara `#[Validate]` (`Validator::validated()` lança `ValidationException` em caso de erro) e injeta o DTO; quando a action declara `Core\Http\Request` como primeiro parâmetro, o `Request` também é injetado. A ordem dos argumentos é `Request` → `AuthenticatedUser` → DTO → placeholders da rota
 5. `Response::send()` imprime o envelope JSON; qualquer exceção passa pelo `ExceptionHandler`
 
 ## Convenções
@@ -121,6 +123,7 @@ final class UserController
 - Subpastas de `app/Controllers` viram subnamespaces (ex.: `Auth/AuthController.php` → `App\Controllers\Auth\AuthController`).
 - Placeholders `{nome}` são passados **posicionalmente** para a action.
 - O match exato tem prioridade sobre templates dinâmicos.
+- Quando a action declara `Core\Http\Request` como **primeiro** parâmetro, o `Request` recebido é injetado antes do DTO e dos placeholders (usado por rotas com upload). O `RouteLoader` detecta isso por Reflection e grava a flag `request` no cache; o `Dispatcher` a interpreta em runtime.
 
 ## Validação
 
@@ -133,6 +136,7 @@ Atributos que implementam `Core\Validation\Rule`, declarados nas propriedades p�
 | `#[Length(min, max)]` | Tamanho entre `min` e `max` (`max` opcional) |
 | `#[Regex(pattern)]` | Casa com o padrão PCRE informado |
 | `#[In([...])]` | Valor deve estar na lista |
+| `#[IsArray]` | Valor deve ser um array (ex.: `categories[]`) |
 
 Todos aceitam `message:` para sobrescrever a mensagem padrão. Regras que não sejam `Required` são ignoradas quando o campo está ausente/vazio.
 
@@ -302,6 +306,63 @@ Endpoints protegidos em `App\Controllers\Admin\AdminCategoryController` (tag `Ad
 - O `name` também é único e a checagem é **case/acento-insensível** — o mesmo `slug` normalizado é a chave, então `"Ação"` e `"AÇÃO"` colidem. `AdminCategoryController::assertNameIsAvailable()` responde `409` (`ConflictException`) em vez de gerar sufixo.
 - `App\Repositories\CategoryRepository` expõe `all()`, `findById()`, `findBySlug()`, `findByName()`, `create()`, `update()`, `activate()`, `deactivate()` e `delete()`; o controller recebe o repositório por parâmetro opcional, mantendo-se instanciável sem argumentos.
 - `App\Models\Category` expõe `id`, `name`, `slug` e `active` (`toArray()`), com `isActive()` para o estado atual.
+
+## Administração de tipos
+
+Endpoints protegidos em `App\Controllers\Admin\AdminTypeController` (tag `Admin`). Moderadores podem **listar, criar, alterar, ativar e desativar** tipos; apenas administradores podem **deletar**. São o mesmo desenho das categorias (slug gerado, `name` único, `is_active`).
+
+| Rota | Papéis | Descrição |
+|---|---|---|
+| `GET /admin/types` | moderador, admin | Lista todos os tipos (ativos e inativos). |
+| `POST /admin/types` | moderador, admin | Valida `CreateTypeRequest` (`name`) e responde `201` com o tipo criado. `name` já existente responde `409`. |
+| `PUT /admin/types/{id}` | moderador, admin | Atualização parcial via `UpdateTypeRequest`: o `name` ausente fica inalterado. `name` já usado por outro tipo responde `409`; tipo inexistente responde `404`. |
+| `POST /admin/types/{id}/activate` | moderador, admin | Marca `is_active = 1` e responde `200`. |
+| `POST /admin/types/{id}/deactivate` | moderador, admin | Marca `is_active = 0` e responde `200`. |
+| `DELETE /admin/types/{id}` | admin | Remove o tipo permanentemente e responde `200`. |
+
+- Schema em `007_create_types_table.sql` (`name` e `slug` únicos, `is_active`; `name`/`slug` são `VARCHAR(120)`); os tipos padrão (**Mangá, Manhua, Manhwa, Webtoon, Comic, HQ, Pornhwa**) são semeados por `008_seed_types.sql` com `INSERT IGNORE` (idempotente).
+- O `slug` é gerado pelo sistema a partir do `name` via `App\Models\Type::slugify()` (fallback `"tipo"`); a unicidade do `name` é case/acento-insensível (chave = `slug`), com `409` em `AdminTypeController::assertNameIsAvailable()`.
+- `App\Repositories\TypeRepository` expõe `all()`, `findById()`, `findBySlug()`, `findByName()`, `create()`, `update()`, `activate()`, `deactivate()` e `delete()`; o controller recebe o repositório por parâmetro opcional.
+- A normalização de slug (transliteração de acentos, minúsculas, hífens) vive em `Core\Support\Str::slug()` e é compartilhada por `Category` e `Type`.
+
+## Administração de autores
+
+Endpoints protegidos em `App\Controllers\Admin\AdminAuthorController` (tag `Admin`). Moderadores podem **listar, criar, alterar, ativar e desativar** autores; apenas administradores podem **deletar**. São o mesmo desenho das categorias e tipos (slug gerado, `name` único, `is_active`).
+
+| Rota | Papéis | Descrição |
+|---|---|---|
+| `GET /admin/authors` | moderador, admin | Lista todos os autores (ativos e inativos). |
+| `POST /admin/authors` | moderador, admin | Valida `CreateAuthorRequest` (`name`) e responde `201` com o autor criado. `name` já existente responde `409`. |
+| `PUT /admin/authors/{id}` | moderador, admin | Atualização parcial via `UpdateAuthorRequest`: o `name` ausente fica inalterado. `name` já usado por outro autor responde `409`; autor inexistente responde `404`. |
+| `POST /admin/authors/{id}/activate` | moderador, admin | Marca `is_active = 1` e responde `200`. |
+| `POST /admin/authors/{id}/deactivate` | moderador, admin | Marca `is_active = 0` e responde `200`. |
+| `DELETE /admin/authors/{id}` | admin | Remove o autor permanentemente e responde `200`. |
+
+- Schema em `009_create_authors_table.sql` (`name` e `slug` únicos, `is_active`; `name`/`slug` são `VARCHAR(120)`).
+- O `slug` é gerado pelo sistema a partir do `name` via `App\Models\Author::slugify()` (fallback `"autor"`); a unicidade do `name` é case/acento-insensível (chave = `slug`), com `409` em `AdminAuthorController::assertNameIsAvailable()`.
+- `App\Repositories\AuthorRepository` expõe `all()`, `findById()`, `findBySlug()`, `findByName()`, `create()`, `update()`, `activate()`, `deactivate()` e `delete()`; o controller recebe o repositório por parâmetro opcional.
+- A normalização de slug (transliteração de acentos, minúsculas, hífens) vive em `Core\Support\Str::slug()` e é compartilhada por `Category`, `Type` e `Author`.
+
+## Administração de mangás
+
+Endpoints protegidos em `App\Controllers\Admin\AdminMangaController` (tag `Admin`). Moderadores podem **listar, criar, alterar, ativar e desativar** mangás; apenas administradores podem **deletar**.
+
+| Rota | Papéis | Descrição |
+|---|---|---|
+| `GET /admin/mangas` | moderador, admin | Lista todos os mangás (ativos e inativos), cada um com `category_ids`. |
+| `POST /admin/mangas` | moderador, admin | Recebe `multipart/form-data` (`name`, `synopsis`, `status`, `author_id`, `categories[]`, `cover`), valida `CreateMangaRequest` e responde `201`. `name` já existente responde `409`. |
+| `PUT /admin/mangas/{id}` | moderador, admin | Atualização parcial via `UpdateMangaRequest`: campos ausentes ficam inalterados; a capa só é trocada quando um novo arquivo é enviado. `name` já usado por outro mangá responde `409`; mangá inexistente responde `404`. |
+| `POST /admin/mangas/{id}/activate` | moderador, admin | Marca `is_active = 1` e responde `200`. |
+| `POST /admin/mangas/{id}/deactivate` | moderador, admin | Marca `is_active = 0` e responde `200`. |
+| `DELETE /admin/mangas/{id}` | admin | Remove o mangá (com suas associações) e a capa do disco, respondendo `200`. |
+
+- Schema em `010_create_mangas_table.sql` (`name`/`slug` únicos, `cover`, `synopsis`, `status`, `author_id` com FK para `authors`, `is_active`); a relação muitos-para-muitos com as categorias vive em `manga_categories` (`011_create_manga_categories_table.sql`, FKs com `ON DELETE CASCADE`).
+- `status` é um dos valores de `App\Models\Manga::STATUSES`: **andamento**, **completo**, **hiato**, **cancelado**.
+- O `slug` é gerado pelo sistema a partir do `name` via `App\Models\Manga::slugify()` (fallback `"manga"`); a unicidade do `name` é case/acento-insensível (chave = `slug`), com `409` em `AdminMangaController::assertNameIsAvailable()`.
+- **Capa (upload real)**: o arquivo chega em `multipart/form-data` no campo `cover`. O `Request` expõe `file('cover')` (`Core\Http\UploadedFile`) e o `Core\Storage\FileStorage` confere o MIME real (`image/jpeg|png|webp|gif`, até 2 MB) e grava com **nome aleatório** em `public/uploads/covers`, devolvendo a URL pública `/uploads/covers/<nome>`. O nome/extensão enviados pelo cliente nunca são usados. Diretório e prefixo público vêm de `config/upload.php` (`UPLOAD_COVERS_DIRECTORY`).
+- `author_id` e `categories` são validados quanto à existência (`assertAuthorIsValid`/`assertCategoriesAreValid`); autor/categoria inválidos, capa ausente ou capa de tipo não suportado respondem `422` (`ValidationException`).
+- `App\Repositories\MangaRepository` expõe `all()`, `findById()`, `findBySlug()`, `findByName()`, `create()`, `update()`, `activate()`, `deactivate()` e `delete()`; `create`, `update` e `delete` rodam em **transação** (as associações de categoria são sincronizadas de forma atômica com o mangá). `update()` só substitui as categorias quando a lista é enviada (`null` mantém as atuais).
+- O controller recebe `MangaRepository`, `AuthorRepository`, `CategoryRepository` e `FileStorage` por parâmetros opcionais, mantendo-se instanciável sem argumentos.
 
 ## Testes
 

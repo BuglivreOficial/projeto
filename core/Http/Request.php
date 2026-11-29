@@ -16,9 +16,16 @@ final class Request
      * @param string $ip Client IP address
      * @param array $input Parsed request body (JSON payload or form fields)
      * @param array $headers Request headers, indexed by name
+     * @param array $files Uploaded files indexed by field name
      */
-    public function __construct(string $method, string $path, string $ip, private array $input = [], array $headers = [])
-    {
+    public function __construct(
+        string $method,
+        string $path,
+        string $ip,
+        private array $input = [],
+        array $headers = [],
+        private array $files = []
+    ) {
         $this->method = strtoupper($method);
         $this->path = '/' . trim($path, '/');
         $this->ip = $ip;
@@ -43,6 +50,23 @@ final class Request
     }
 
     /**
+     * @param string $name Field name the file was uploaded under
+     * @return UploadedFile|null Uploaded file, or null when the field is absent
+     */
+    public function file(string $name): ?UploadedFile
+    {
+        return $this->files[$name] ?? null;
+    }
+
+    /**
+     * @return array<string, UploadedFile> Uploaded files indexed by field name
+     */
+    public function files(): array
+    {
+        return $this->files;
+    }
+
+    /**
      * Build the request from the PHP superglobals.
      */
     public static function fromGlobals(): self
@@ -52,8 +76,27 @@ final class Request
             (string) (parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/'),
             $_SERVER['REMOTE_ADDR'] ?? 'unknown',
             self::parseInput($_SERVER['CONTENT_TYPE'] ?? '', (string) file_get_contents('php://input'), $_POST),
-            self::collectHeaders()
+            self::collectHeaders(),
+            self::collectFiles($_FILES)
         );
+    }
+
+    /**
+     * Turn the $_FILES entries into uploaded file objects.
+     * @param array $files $_FILES superglobal
+     * @return array<string, UploadedFile> Uploaded files indexed by field name
+     */
+    private static function collectFiles(array $files): array
+    {
+        $collected = [];
+
+        foreach ($files as $name => $file) {
+            if (is_array($file) && isset($file['name']) && is_string($file['name'])) {
+                $collected[$name] = UploadedFile::fromArray($file);
+            }
+        }
+
+        return $collected;
     }
 
     /**

@@ -7,6 +7,7 @@ use Core\Attributes\Router;
 use Core\Attributes\Validate;
 use ReflectionClass;
 use ReflectionMethod;
+use ReflectionNamedType;
 
 final class RouteLoader
 {
@@ -59,10 +60,11 @@ final class RouteLoader
                 $rateLimit = $this->rateLimitFrom($method->getAttributes(RateLimit::class)) ?? $classRateLimit;
                 $validation = $this->validationFrom($method->getAttributes(Validate::class));
                 $roles = $this->authRoles($method->getAttributes(Auth::class)) ?? $classRoles;
+                $expectsRequest = $this->expectsRequest($method);
 
                 foreach ($method->getAttributes(Router::class) as $attribute) {
                     $router = $attribute->newInstance();
-                    $route = new Route($router->path, $class, $method->getName(), $rateLimit, $validation, $roles !== null, $roles ?? []);
+                    $route = new Route($router->path, $class, $method->getName(), $rateLimit, $validation, $roles !== null, $roles ?? [], $expectsRequest);
 
                     foreach ($router->methods as $httpMethod) {
                         $routes->add($httpMethod, $route);
@@ -108,5 +110,22 @@ final class RouteLoader
     private function authRoles(array $attributes): ?array
     {
         return $attributes === [] ? null : $attributes[0]->newInstance()->roles;
+    }
+
+    /**
+     * Whether the action declares the incoming Request as its first argument, so the Dispatcher injects it.
+     * @param ReflectionMethod $method Action being registered
+     */
+    private function expectsRequest(ReflectionMethod $method): bool
+    {
+        $parameters = $method->getParameters();
+
+        if ($parameters === []) {
+            return false;
+        }
+
+        $type = $parameters[0]->getType();
+
+        return $type instanceof ReflectionNamedType && $type->getName() === Request::class;
     }
 }

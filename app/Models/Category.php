@@ -1,18 +1,10 @@
 <?php
 namespace App\Models;
 
+use Core\Support\Str;
+
 final class Category
 {
-    /** Common Latin accented characters mapped to their ASCII counterpart, for slug generation. */
-    private const TRANSLITERATION = [
-        'á' => 'a', 'à' => 'a', 'ã' => 'a', 'â' => 'a', 'ä' => 'a', 'å' => 'a',
-        'é' => 'e', 'è' => 'e', 'ê' => 'e', 'ë' => 'e',
-        'í' => 'i', 'ì' => 'i', 'î' => 'i', 'ï' => 'i',
-        'ó' => 'o', 'ò' => 'o', 'õ' => 'o', 'ô' => 'o', 'ö' => 'o',
-        'ú' => 'u', 'ù' => 'u', 'û' => 'u', 'ü' => 'u',
-        'ç' => 'c', 'ñ' => 'n', 'ý' => 'y', 'ÿ' => 'y',
-    ];
-
     /**
      * @param int $id Primary key
      * @param string $name Display name
@@ -41,15 +33,12 @@ final class Category
     }
 
     /**
-     * Derive a URL friendly slug from a category name: lowercase ASCII, digits and single hyphens.
+     * Derive the category slug from its name, falling back to "categoria" when the name has no slug-able characters.
      * @param string $name Category name
      */
     public static function slugify(string $name): string
     {
-        $transliterated = strtr(mb_strtolower($name), self::TRANSLITERATION);
-        $slug = trim((string) preg_replace('/[^a-z0-9]+/', '-', $transliterated), '-');
-
-        return $slug === '' ? 'categoria' : $slug;
+        return Str::slug($name) ?: 'categoria';
     }
 
     /**

@@ -60,4 +60,18 @@ final class RouteTest extends TestCase
     {
         $this->assertSame([], (new Route('/me', 'C', 'me', null, null, true))->roles);
     }
+
+    public function testRequestFlagSurvivesCacheRoundTrip(): void
+    {
+        $route = new Route('/admin/mangas', 'C', 'store', null, null, true, ['admin'], true);
+
+        $restored = Route::fromArray('/admin/mangas', $route->toArray());
+
+        $this->assertTrue($restored->request);
+    }
+
+    public function testRequestDefaultsToFalse(): void
+    {
+        $this->assertFalse((new Route('/ping', 'C', 'ping'))->request);
+    }
 }

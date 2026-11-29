@@ -111,6 +111,32 @@ final class DispatcherTest extends TestCase
 
         $this->assertInstanceOf(Response::class, $response);
     }
+
+    public function testInjectsRequestBeforeDtoAndRouteParameters(): void
+    {
+        DispatcherFixtureController::$request = null;
+        DispatcherFixtureController::$received = null;
+        DispatcherFixtureController::$id = null;
+
+        $route = new Route(
+            '/admin/mangas/{id}',
+            DispatcherFixtureController::class,
+            'upload',
+            null,
+            DispatcherFixtureRequest::class,
+            false,
+            [],
+            true
+        );
+        $request = new Request('POST', '/admin/mangas/7', '127.0.0.1', ['name' => 'Ana']);
+
+        (new Dispatcher(new Validator()))->dispatch(new RouteMatch($route, ['id' => '7']), $request);
+
+        $this->assertSame($request, DispatcherFixtureController::$request);
+        $this->assertInstanceOf(DispatcherFixtureRequest::class, DispatcherFixtureController::$received);
+        $this->assertSame('Ana', DispatcherFixtureController::$received->name);
+        $this->assertSame('7', DispatcherFixtureController::$id);
+    }
 }
 
 final class DispatcherFixtureController
@@ -118,6 +144,7 @@ final class DispatcherFixtureController
     public static ?DispatcherFixtureRequest $received = null;
     public static ?string $id = null;
     public static ?AuthenticatedUser $user = null;
+    public static ?Request $request = null;
 
     public function store(DispatcherFixtureRequest $request, string $id): Response
     {
@@ -125,6 +152,15 @@ final class DispatcherFixtureController
         self::$id = $id;
 
         return Response::json(null, 201, 'created');
+    }
+
+    public function upload(Request $request, DispatcherFixtureRequest $payload, string $id): Response
+    {
+        self::$request = $request;
+        self::$received = $payload;
+        self::$id = $id;
+
+        return Response::json(null, 201, 'uploaded');
     }
 
     public function ping(): Response

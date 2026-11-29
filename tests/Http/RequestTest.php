@@ -2,6 +2,7 @@
 namespace Tests\Http;
 
 use Core\Http\Request;
+use Core\Http\UploadedFile;
 use PHPUnit\Framework\TestCase;
 
 final class RequestTest extends TestCase
@@ -39,5 +40,20 @@ final class RequestTest extends TestCase
     public function testReturnsNullForAbsentHeader(): void
     {
         $this->assertNull((new Request('GET', '/ping', '127.0.0.1'))->header('Authorization'));
+    }
+
+    public function testExposesUploadedFilesByFieldName(): void
+    {
+        $file = new UploadedFile('cover.png', 'C:/tmp/php123.tmp', 2048, UPLOAD_ERR_OK);
+
+        $request = new Request('POST', '/admin/mangas', '127.0.0.1', [], [], ['cover' => $file]);
+
+        $this->assertSame($file, $request->file('cover'));
+        $this->assertSame(['cover' => $file], $request->files());
+    }
+
+    public function testReturnsNullForAbsentFile(): void
+    {
+        $this->assertNull((new Request('POST', '/admin/mangas', '127.0.0.1'))->file('cover'));
     }
 }

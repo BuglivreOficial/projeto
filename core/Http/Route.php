@@ -13,6 +13,7 @@ final class Route
      * @param string|null $validation DTO class whose attributes validate the request body, or null when not validated
      * @param bool $auth Whether the route requires a valid bearer token
      * @param string[] $roles Roles allowed to reach the route; empty means any authenticated user
+     * @param bool $request Whether the action expects the incoming Request as its first argument
      */
     public function __construct(
         string $path,
@@ -21,7 +22,8 @@ final class Route
         public readonly ?array $rateLimit = null,
         public readonly ?string $validation = null,
         public readonly bool $auth = false,
-        public readonly array $roles = []
+        public readonly array $roles = [],
+        public readonly bool $request = false
     ) {
         $this->path = '/' . trim($path, '/');
     }
@@ -73,6 +75,7 @@ final class Route
             'validation' => $this->validation,
             'auth' => $this->auth,
             'roles' => $this->roles,
+            'request' => $this->request,
         ];
     }
 
@@ -89,7 +92,8 @@ final class Route
             $data['rateLimit'],
             $data['validation'] ?? null,
             (bool) ($data['auth'] ?? false),
-            $data['roles'] ?? []
+            $data['roles'] ?? [],
+            (bool) ($data['request'] ?? false)
         );
     }
 }

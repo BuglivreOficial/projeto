@@ -33,6 +33,10 @@ final class Dispatcher
             $arguments = [$this->authenticatedUser($request, $route->roles), ...$arguments];
         }
 
+        if ($route->request) {
+            $arguments = [$request, ...$arguments];
+        }
+
         $result = $controller->{$route->action}(...$arguments);
 
         return $result instanceof Response ? $result : Response::json($result);
