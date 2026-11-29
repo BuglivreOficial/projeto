@@ -284,6 +284,24 @@ Endpoints protegidos em `App\Controllers\Admin\AdminUserController` (tag `Admin`
 - `UserRepository::update()` mantém o hash atual quando `passwordHash` é `null` (`COALESCE`); `ban()`/`unban()` gravam/limpam `banned_at`; `findById()`/`all()` devolvem o usuário com `bannedAt`.
 - `AdminUserController::update` incrementa a versão de token do alvo quando o papel muda ou uma nova senha é enviada — assim um rebaixamento (ex.: `admin` → `user`) revoga na hora o token antigo; mudanças puramente cadastrais (nome, e-mail, username) mantêm as sessões.
 
+## Administração de categorias
+
+Endpoints protegidos em `App\Controllers\Admin\AdminCategoryController` (tag `Admin`). Moderadores podem **listar, criar, alterar, ativar e desativar** categorias; apenas administradores podem **deletar**.
+
+| Rota | Papéis | Descrição |
+|---|---|---|
+| `GET /admin/categories` | moderador, admin | Lista todas as categorias (ativas e inativas). |
+| `POST /admin/categories` | moderador, admin | Valida `CreateCategoryRequest` (`name` + `slug`), garante o `slug` único e responde `201`. Conflito responde `409`. |
+| `PUT /admin/categories/{id}` | moderador, admin | Atualização parcial via `UpdateCategoryRequest`: campos ausentes ficam inalterados. Conflito de `slug` responde `409`; categoria inexistente responde `404`. |
+| `POST /admin/categories/{id}/activate` | moderador, admin | Marca `is_active = 1` e responde `200`. |
+| `POST /admin/categories/{id}/deactivate` | moderador, admin | Marca `is_active = 0` e responde `200`. |
+| `DELETE /admin/categories/{id}` | admin | Remove a categoria permanentemente e responde `200`. |
+
+- O estado ativo vive na coluna `is_active` (`TINYINT(1)`, `1` = ativa), adicionada pelo migration `005_create_categories_table.sql`; `name` e `slug` são `VARCHAR(120)` e o `slug` tem índice único.
+- O `slug` é validado por `#[Regex]` (`/^[a-z0-9]+(?:-[a-z0-9]+)*$/D`) — minúsculas, dígitos e hífens.
+- `App\Repositories\CategoryRepository` expõe `all()`, `findById()`, `findBySlug()`, `create()`, `update()`, `activate()`, `deactivate()` e `delete()`; o controller recebe o repositório por parâmetro opcional, mantendo-se instanciável sem argumentos.
+- `App\Models\Category` expõe `id`, `name`, `slug` e `active` (`toArray()`), com `isActive()` para o estado atual.
+
 ## Testes
 
 - PHPUnit 13; testes em `tests/`, namespaces sob `Tests\` (ex.: `Tests\Http\RouteTest`).
