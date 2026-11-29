@@ -1,8 +1,10 @@
 <?php
 namespace Core\Http;
 
+use Core\Attributes\Auth;
 use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
+use Core\Attributes\Validate;
 use ReflectionClass;
 use ReflectionMethod;
 
@@ -37,7 +39,7 @@ final class RouteLoader
     }
 
     /**
-     * Read the #[Router] and #[RateLimit] attributes of every public controller method.
+     * Read the #[Router], #[RateLimit], #[Validate] and #[Auth] attributes of every public controller method.
      * @param string[] $classes Fully qualified controller class names
      */
     private function build(array $classes): RouteCollection
@@ -51,13 +53,16 @@ final class RouteLoader
 
             $reflection = new ReflectionClass($class);
             $classRateLimit = $this->rateLimitFrom($reflection->getAttributes(RateLimit::class));
+            $classAuth = $reflection->getAttributes(Auth::class) !== [];
 
             foreach ($reflection->getMethods(ReflectionMethod::IS_PUBLIC) as $method) {
                 $rateLimit = $this->rateLimitFrom($method->getAttributes(RateLimit::class)) ?? $classRateLimit;
+                $validation = $this->validationFrom($method->getAttributes(Validate::class));
+                $auth = $classAuth || $method->getAttributes(Auth::class) !== [];
 
                 foreach ($method->getAttributes(Router::class) as $attribute) {
                     $router = $attribute->newInstance();
-                    $route = new Route($router->path, $class, $method->getName(), $rateLimit);
+                    $route = new Route($router->path, $class, $method->getName(), $rateLimit, $validation, $auth);
 
                     foreach ($router->methods as $httpMethod) {
                         $routes->add($httpMethod, $route);
@@ -83,5 +88,15 @@ final class RouteLoader
         $rateLimit = $attributes[0]->newInstance();
 
         return ['maxAttempts' => $rateLimit->maxAttempts, 'window' => $rateLimit->window];
+    }
+
+    /**
+     * Read the DTO class of a #[Validate] attribute, as a plain string for the cache.
+     * @param array $attributes ReflectionAttribute list of the target
+     * @return string|null DTO class name or null when the attribute is absent
+     */
+    private function validationFrom(array $attributes): ?string
+    {
+        return $attributes === [] ? null : $attributes[0]->newInstance()->dto;
     }
 }

@@ -1,0 +1,250 @@
+# AGENTS.md
+
+Guia para agentes de IA (e pessoas) que trabalham neste repositório.
+
+## Visão geral
+
+API REST em **PHP 8.4 sem framework**, com roteamento baseado em **atributos**. A arquitetura é desacoplada: `Application` → `Router` → `Dispatcher`, com `ExceptionHandler` normalizando erros. Persistência em **MySQL**; rate limit em **Redis**.
+
+## Ambiente
+
+Windows + Apache + PHP 8.4 + MySQL 8.4 + Redis. Detalhes completos em [AMBIENTE.md](AMBIENTE.md).
+
+- PHP: `C:\php`
+- Projeto: `c:\projeto` — DocumentRoot é `c:\projeto\public`
+- MySQL: serviço `MySQL84`, base `projeto` (credenciais no `.env`)
+- `git` **não** está instalado nesta máquina
+
+## Comandos
+
+```powershell
+composer install                     # instala dependências
+composer dump-autoload               # após criar/mover classes
+php vendor/bin/phpunit --no-coverage # roda a suíte de testes
+```
+
+O cache de rotas (`cache/routes.php`) é gerado automaticamente e invalidado quando os controllers mudam (assinatura por caminho + mtime). Apague o arquivo para forçar o rebuild. A pasta `cache/` é ignorada pelo Git.
+
+## Estrutura
+
+| Caminho | Papel |
+|---|---|
+| `public/index.php` | Front controller (front controller único) |
+| `core/` | Infraestrutura (namespace `Core\`) |
+| `core/Attributes/` | Atributos: `Router`, `RateLimit`, `Validate`, `Auth` e regras de validação |
+| `core/Http/` | `Router`, `Dispatcher`, `Request`, `Response`, cache e rate limit |
+| `core/Validation/` | `Rule` (interface) e `Validator` |
+| `core/Docs/` | `OpenApiGenerator` — monta o documento OpenAPI a partir das rotas |
+| `core/Database/` | Conexão PDO (`Database::connection()`) |
+| `core/Security/` | `Jwt` (assina/valida tokens via firebase/php-jwt), `AuthMiddleware`, `AuthenticatedUser` e `TokenBlacklist` (revogação no Redis) |
+| `core/Mail/` | `Mailer` (interface) e `SmtpMailer` (PHPMailer) para e-mails transacionais |
+| `core/Exceptions/` | `HttpException` e derivadas |
+| `app/Controllers/` | Controllers da aplicação (namespace `App\Controllers\`) |
+| `app/Requests/` | DTOs de entrada com as regras de validação (namespace `App\Requests\`) |
+| `app/Models/` | Entidades (namespace `App\Models\`) |
+| `app/Repositories/` | Persistência em MySQL (namespace `App\Repositories\`) |
+| `database/migrations/` | Schema SQL versionado |
+| `config/` | Configurações (`app`, `redis`, `database`, `mail`, `docs`) |
+| `tests/` | Testes PHPUnit (namespace `Tests\`) |
+
+## Ciclo de uma requisição
+
+1. `public/index.php` → autoload do Composer + `Application::run()`
+2. `Application` carrega o `.env` (phpdotenv) e as configs, monta `Router` e `ExceptionHandler`
+3. `Router::handle()` faz o match, aplica o rate limit e chama o `Dispatcher` com o `Request`
+4. `Dispatcher` aplica o `#[Auth]` (valida o token e injeta `AuthenticatedUser`), valida o body quando a rota declara `#[Validate]` (`Validator::validated()` lança `ValidationException` em caso de erro) e injeta o DTO; a ordem dos argumentos é `AuthenticatedUser` → DTO → placeholders da rota
+5. `Response::send()` imprime o envelope JSON; qualquer exceção passa pelo `ExceptionHandler`
+
+## Convenções
+
+- **Autoload PSR-4**: `Core\` → `core/`, `App\` → `app/`, `Tests\` → `tests/`.
+- Uma classe por arquivo. O projeto **não** usa `declare(strict_types=1)`.
+- **Idioma**: código, comentários e PHPDoc em **inglês**; documentação do repositório (este arquivo e `AMBIENTE.md`) em **português**.
+- Classes de infraestrutura em `core/` são `final`, exceto as feitas para herança (`HttpException`, `Response`).
+- `readonly` para dependências e valores imutáveis (ver `Route`, `Request`, `RouteMatch`).
+- Atributos ficam em `core/Attributes/`, sempre com alvo explícito em `#[Attribute(...)]`.
+- Controllers devem ser instanciáveis **sem argumentos** (o `Dispatcher` usa `new $route->controller()`).
+
+## Envelope de resposta (obrigatório)
+
+Toda resposta usa o mesmo formato:
+
+```json
+{ "success": true, "message": null, "data": {}, "errors": null }
+```
+
+Use `Response::json()` para sucesso e `Response::error()` para erro. **Nunca** monte JSON manualmente nem fuja do envelope.
+
+A única exceção são as rotas de documentação (`/docs` e `/docs/openapi.json`), que usam `Response::html()` e `Response::raw()` para servir HTML e o documento OpenAPI cru — nenhum endpoint da API pode usar esses helpers.
+
+## Documentação (Swagger / OpenAPI)
+
+A documentação é gerada a partir das próprias rotas e exposta em `/docs`:
+
+| Rota | Descrição |
+|---|---|
+| `GET /docs` | Página do Swagger UI (assets do `swagger-ui-dist` via CDN) |
+| `GET /docs/openapi.json` | Documento OpenAPI 3.0 gerado em runtime |
+
+- `Core\Docs\OpenApiGenerator` percorre a `RouteCollection`, usando os atributos já processados: deriva `tags`/`operationId` do controller, `parameters` dos placeholders `{nome}`, `requestBody` (schema do DTO) do `#[Validate]`, `security` do `#[Auth]` e as respostas `401`/`422`/`429` de `#[Auth]`/`#[Validate]`/`#[RateLimit]`.
+- O schema do DTO é lido por Reflection das propriedades públicas: tipo do PHP, `minLength`/`maxLength` de `#[Length]`, `format: email` de `#[Email]`, `pattern` de `#[Regex]`, `enum` de `#[In]` e `required` dos campos `#[Required]`; a primeira linha do PHPDoc vira `description`.
+- Toda resposta documentada referencia os schemas de envelope `SuccessEnvelope`/`ErrorEnvelope`; `bearerAuth` é declarado quando alguma rota exige token.
+- `App\Controllers\DocsController` é o único consumidor; ele resolve a `RouteCollection` pelo `RouteLoader` (reutilizando o cache de rotas) e exclui a si mesmo do documento.
+- Título, versão e descrição vêm de `config/docs.php` (`DOCS_TITLE`, `DOCS_VERSION`, `DOCS_DESCRIPTION`).
+
+## Erros
+
+Lance exceções que estendem `HttpException` — elas carregam `status`, `errors` e `headers`, e o `ExceptionHandler` as converte no envelope. Em erros inesperados (500), a mensagem só é exposta quando `APP_DEBUG=true`.
+
+## Roteamento
+
+Declare `#[Router(path, methods)]` em um método público do controller e, opcionalmente, `#[RateLimit(maxAttempts, window)]` no método ou na classe. Para validar o corpo da requisição, adicione `#[Validate(Dto::class)]` — o DTO validado é injetado como primeiro argumento da action.
+
+```php
+namespace App\Controllers;
+
+use Core\Attributes\RateLimit;
+use Core\Attributes\Router;
+use Core\Http\Response;
+
+final class UserController
+{
+    #[Router('/users/{id}', methods: ['GET'])]
+    #[RateLimit(maxAttempts: 30, window: 60)]
+    public function show(string $id): Response
+    {
+        return Response::json(['id' => $id]);
+    }
+}
+```
+
+- Subpastas de `app/Controllers` viram subnamespaces (ex.: `Auth/AuthController.php` → `App\Controllers\Auth\AuthController`).
+- Placeholders `{nome}` são passados **posicionalmente** para a action.
+- O match exato tem prioridade sobre templates dinâmicos.
+
+## Validação
+
+Atributos que implementam `Core\Validation\Rule`, declarados nas propriedades públicas de um DTO:
+
+| Atributo | Uso |
+|---|---|
+| `#[Required]` | Campo obrigatório (rejeita também `''` e `[]`) |
+| `#[Email]` | E-mail válido (`FILTER_VALIDATE_EMAIL`) |
+| `#[Length(min, max)]` | Tamanho entre `min` e `max` (`max` opcional) |
+| `#[Regex(pattern)]` | Casa com o padrão PCRE informado |
+| `#[In([...])]` | Valor deve estar na lista |
+
+Todos aceitam `message:` para sobrescrever a mensagem padrão. Regras que não sejam `Required` são ignoradas quando o campo está ausente/vazio.
+
+```php
+namespace App\Requests;
+
+use Core\Attributes\Email;
+use Core\Attributes\Length;
+use Core\Attributes\Regex;
+use Core\Attributes\Required;
+
+final class RegisterRequest
+{
+    #[Required] #[Length(1, 120)] public string $name = '';
+    #[Required] #[Length(3, 30)] #[Regex('/^[a-zA-Z0-9_.-]+$/')] public string $username = '';
+    #[Required] #[Email] public string $email = '';
+    #[Required] #[Length(8)] public string $password = '';
+}
+```
+
+O fluxo HTTP lê o body em `Request` (JSON quando `Content-Type: application/json`, senão os campos de formulário) e valida antes da action quando a rota declara `#[Validate]`:
+
+```php
+#[Router('/register', methods: ['POST'])]
+#[Validate(RegisterRequest::class)]
+public function register(RegisterRequest $request): Response
+{
+    return Response::json(null, 201, 'User registered.');
+}
+```
+
+Uso direto do `Validator`:
+
+```php
+$validator = new Validator();
+
+$errors = $validator->validate($input, RegisterRequest::class);         // [] quando válido
+$validator->validateOrFail($input, RegisterRequest::class);             // lança ValidationException (422)
+$dto = $validator->validated($input, RegisterRequest::class);           // valida e devolve o DTO populado
+```
+
+`ValidationException` já preenche `errors` do envelope, com uma lista de mensagens por campo. As regras e os nomes das propriedades de cada DTO são lidos por Reflection uma vez e memoizados por processo.
+
+## Rate limit
+
+`#[RateLimit]` usa scripts Lua atômicos no Redis (`INCR`/`EXPIRE`/`TTL`), com chave `ip + método + path`. Ao estourar, lança `TooManyRequestsException` (429) com os headers `Retry-After`, `X-RateLimit-Limit` e `X-RateLimit-Remaining`.
+
+## Autenticação
+
+Endpoints em `App\Controllers\Auth\AuthController`:
+
+| Rota | Descrição |
+|---|---|
+| `POST /register` | Valida o corpo, garante e-mail/username únicos, grava a senha com `password_hash()` e devolve `201` com o usuário e um token. Conflito responde `409`. O `role` **não** vem do cliente — o cadastro sempre cria usuário com papel `user`; papéis privilegiados são concedidos fora do fluxo público. |
+| `POST /login` | Recebe `identifier` (e-mail **ou** username) + `password`, busca o usuário pela coluna correspondente (`@` presente ⇒ e-mail, senão username), confere com `password_verify()` e devolve `200` com o usuário e um token. Credenciais inválidas respondem `401`. |
+| `POST /logout` | Rota protegida (`#[Auth]`) que revoga o token apresentado e responde `200`. |
+
+- Senhas **nunca** são armazenadas em texto puro — a coluna é `password_hash` (bcrypt) e o hash não aparece nas respostas (`User::toArray()`).
+- O token é um **JWT HS256** assinado por `Core\Security\Jwt`, com os claims `sub` (id), `email` e `role`, além de `iat`/`exp`.
+- Configuração via `.env`: `JWT_SECRET` (mínimo de 32 bytes para HS256) e `JWT_TTL` (segundos).
+- Persistência em `App\Repositories\UserRepository` sobre `PDO` (`Core\Database\Database::connection()`). O controller recebe as dependências por parâmetro opcional, mantendo-se instanciável sem argumentos.
+
+### Protegendo rotas (`#[Auth]`)
+
+Marque um método (ou a classe inteira) com `#[Auth]` para exigir um token válido. O `Dispatcher` chama `Core\Security\AuthMiddleware::authenticate()`, que lê o header `Authorization: Bearer <token>`, valida o JWT e injeta `Core\Security\AuthenticatedUser` como **primeiro** argumento da action. Sem token válido, responde `401`.
+
+```php
+use Core\Attributes\Auth;
+use Core\Security\AuthenticatedUser;
+
+#[Router('/me', methods: ['GET'])]
+#[Auth]
+public function me(AuthenticatedUser $user): Response
+{
+    return Response::json($user->toArray());
+}
+```
+
+- `AuthenticatedUser` expõe `id`, `email` e `role` (claims `sub`, `email`, `role` do token), além de `tokenId` (sha256 do token recebido) e `expiresAt` (claim `exp`).
+- O `Request` carrega os headers e os expõe via `header(string $name): ?string` (case-insensitive).
+- O middleware é conectado no `Application` (`new Dispatcher(new Validator(), new AuthMiddleware(Jwt::fromEnvironment(), new TokenBlacklist($redis)))`).
+
+### Logout
+
+`POST /logout` exige `#[Auth]`. O `Core\Security\TokenBlacklist` grava `revoked-token:<tokenId>` no Redis com TTL até a expiração do token, e o `AuthMiddleware` rejeita tokens revogados com `401` — assim um JWT deixa de ser aceito antes do `exp` sem consultar o banco.
+
+### Reset de senha
+
+Endpoints públicos em `App\Controllers\Auth\PasswordResetController`:
+
+| Rota | Descrição |
+|---|---|
+| `POST /password/forgot` | Valida o e-mail (`ForgotPasswordRequest`), gera um token aleatório, guarda apenas o `sha256` em `password_resets` (TTL de 1 hora) e envia o token por e-mail. Responde `200` **sempre** (mesmo para e-mail inexistente) para evitar enumeração de usuários. Rate limit 5/60s. |
+| `POST /password/reset` | Valida `token` + `password` (`ResetPasswordRequest`), troca a senha com `password_hash()` quando o token é válido e não expirado e consome o token. Token inválido/expirado responde `422`. Rate limit 5/60s. |
+
+- Persistência em `App\Repositories\PasswordResetRepository`; a troca de senha usa `UserRepository::updatePassword()`.
+- O `expires_at` é sempre gravado e lido pelo PHP (`date()`/`strtotime()`), no mesmo fuso da aplicação — ao inserir tokens manualmente, **não** use `NOW()` do MySQL (fusos diferentes fazem o token nascer expirado).
+- Envio pelo `Core\Mail\Mailer` (implementação `SmtpMailer` sobre PHPMailer), configurado em `config/mail.php` e pelas variáveis `MAIL_*` do `.env`.
+
+### Migrations
+
+Toda alteração de tabela deve virar um **novo arquivo versionado** em `database/migrations/` (prefixo numérico sequencial, ex.: `002_...sql`). Nunca edite um migration já aplicado — crie o próximo. O schema fica em `database/migrations/`; aplique os `.sql` no MySQL antes de subir a aplicação.
+
+## Testes
+
+- PHPUnit 13; testes em `tests/`, namespaces sob `Tests\` (ex.: `Tests\Http\RouteTest`).
+- Rode com `php vendor/bin/phpunit` (ou `--no-coverage`).
+- Ao adicionar recurso em `core/`, adicione o teste correspondente em `tests/`.
+
+## Restrições e armadilhas
+
+- **Nunca** quebre o envelope padrão de resposta.
+- Preserve a estrutura de subpastas ao gerar identificadores de rota — não use `pathinfo($caminho, PATHINFO_FILENAME)`.
+- O cache de rotas deve guardar **valores já processados** dos atributos (sem Reflection em runtime).
+- `RecursiveIteratorIterator` **não** possui `getSubPathname()`; use `getPathname()` e subtraia o prefixo da raiz.

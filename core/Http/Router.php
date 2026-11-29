@@ -28,7 +28,7 @@ final class Router
 
         $this->enforceRateLimit($match->route, $request);
 
-        return $this->dispatcher->dispatch($match);
+        return $this->dispatcher->dispatch($match, $request);
     }
 
     /**

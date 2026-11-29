@@ -8,6 +8,10 @@ use Core\Http\Request;
 use Core\Http\RouteCache;
 use Core\Http\RouteLoader;
 use Core\Http\Router;
+use Core\Security\AuthMiddleware;
+use Core\Security\Jwt;
+use Core\Security\TokenBlacklist;
+use Core\Validation\Validator;
 use Dotenv\Dotenv;
 use Predis\Client;
 use Throwable;
@@ -30,10 +34,12 @@ final class Application
      */
     public function run(): void
     {
+        $redis = new Client($this->config->get('redis'));
+
         $router = new Router(
             new RouteLoader($this->basePath . '/app/Controllers', new RouteCache($this->basePath . '/cache/routes.php')),
-            new Dispatcher(),
-            new RateLimiter(new Client($this->config->get('redis')))
+            new Dispatcher(new Validator(), new AuthMiddleware(Jwt::fromEnvironment(), new TokenBlacklist($redis))),
+            new RateLimiter($redis)
         );
 
         $handler = new ExceptionHandler((bool) $this->config->get('app.debug', false));

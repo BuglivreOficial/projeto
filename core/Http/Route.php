@@ -10,12 +10,16 @@ final class Route
      * @param string $controller Controller class name
      * @param string $action Controller method name
      * @param array|null $rateLimit Rate limit values ([maxAttempts, window]) or null when unlimited
+     * @param string|null $validation DTO class whose attributes validate the request body, or null when not validated
+     * @param bool $auth Whether the route requires a valid bearer token
      */
     public function __construct(
         string $path,
         public readonly string $controller,
         public readonly string $action,
-        public readonly ?array $rateLimit = null
+        public readonly ?array $rateLimit = null,
+        public readonly ?string $validation = null,
+        public readonly bool $auth = false
     ) {
         $this->path = '/' . trim($path, '/');
     }
@@ -64,6 +68,8 @@ final class Route
             'controller' => $this->controller,
             'action' => $this->action,
             'rateLimit' => $this->rateLimit,
+            'validation' => $this->validation,
+            'auth' => $this->auth,
         ];
     }
 
@@ -73,6 +79,13 @@ final class Route
      */
     public static function fromArray(string $path, array $data): self
     {
-        return new self($path, $data['controller'], $data['action'], $data['rateLimit']);
+        return new self(
+            $path,
+            $data['controller'],
+            $data['action'],
+            $data['rateLimit'],
+            $data['validation'] ?? null,
+            (bool) ($data['auth'] ?? false)
+        );
     }
 }

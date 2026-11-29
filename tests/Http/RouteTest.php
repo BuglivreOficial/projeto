@@ -32,4 +32,18 @@ final class RouteTest extends TestCase
     {
         $this->assertNull((new Route('/users/{id}', 'C', 'a'))->match('/posts/42'));
     }
+
+    public function testAuthFlagSurvivesCacheRoundTrip(): void
+    {
+        $route = new Route('/me', 'C', 'me', null, null, true);
+
+        $restored = Route::fromArray('/me', $route->toArray());
+
+        $this->assertTrue($restored->auth);
+    }
+
+    public function testAuthDefaultsToFalse(): void
+    {
+        $this->assertFalse((new Route('/ping', 'C', 'ping'))->auth);
+    }
 }

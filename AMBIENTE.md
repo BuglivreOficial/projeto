@@ -19,6 +19,7 @@ Documentação do ambiente instalado nesta máquina para servir o projeto em `c:
 | Serviço Windows | `Apache2.4` (Running / Automático) |
 | Composer | 2.11.3 (`C:\php\composer.phar`) |
 | Acesso externo | Habilitado (firewall liberado) — `http://82.153.205.154/` |
+| Banco de dados | MySQL 8.4.3 LTS — `C:\mysql\` (serviço `MySQL84`, porta 3306 em `127.0.0.1`) |
 
 ---
 
@@ -38,6 +39,9 @@ Documentação do ambiente instalado nesta máquina para servir o projeto em `c:
 | `C:\Apache24\logs` | Logs (`access_log`, `error_log`, `httpd.pid`) |
 | `C:\Apache24\bin\httpd.exe` | Executável do Apache |
 | `C:\projeto\public` | Raiz dos documentos (`DocumentRoot`) — contém `index.php` e `.htaccess` |
+| `C:\mysql` | Instalação do MySQL (`bin`, `lib`, `share`, `data`) |
+| `C:\mysql\my.ini` | Configuração ativa do MySQL |
+| `C:\mysql\data` | Data dir do MySQL (bases, logs e certificados) |
 
 ---
 
@@ -163,7 +167,66 @@ Instalado via: `C:\Apache24\bin\httpd.exe -k install -n "Apache2.4"`
 
 ---
 
-## 6. Firewall / Acesso à internet
+## 6. MySQL
+
+| Item | Valor |
+|---|---|
+| Versão | 8.4.3 LTS (Community, winx64) |
+| Diretório | `C:\mysql` |
+| Configuração | `C:\mysql\my.ini` |
+| Data dir | `C:\mysql\data` |
+| Serviço Windows | `MySQL84` (Running / Automático) |
+| Porta | 3306 — bind em `127.0.0.1` (não exposto à internet) |
+| Charset padrão | `utf8mb4` / `utf8mb4_0900_ai_ci` |
+| Log de erro | `C:\mysql\data\mysql-error.log` |
+| Instalação | ZIP oficial (`dev.mysql.com`), sem instalador MSI |
+
+Configuração aplicada em `C:\mysql\my.ini`:
+
+```ini
+[mysqld]
+basedir=C:/mysql
+datadir=C:/mysql/data
+port=3306
+bind-address=127.0.0.1
+character-set-server=utf8mb4
+collation-server=utf8mb4_0900_ai_ci
+log-error=C:/mysql/data/mysql-error.log
+
+[client]
+port=3306
+default-character-set=utf8mb4
+```
+
+Sequência de instalação executada:
+
+```powershell
+# Inicializa o data dir (cria root@localhost sem senha)
+C:\mysql\bin\mysqld.exe --defaults-file=C:\mysql\my.ini --initialize-insecure --console
+
+# Instala o serviço do Windows e inicia
+C:\mysql\bin\mysqld.exe --install MySQL84 --defaults-file=C:\mysql\my.ini
+Start-Service MySQL84
+```
+
+Banco e usuários:
+
+| Item | Valor |
+|---|---|
+| Database | `projeto` (`utf8mb4` / `utf8mb4_0900_ai_ci`) |
+| Usuário da aplicação | `projeto@localhost` |
+| Senha da aplicação | definida em `C:\projeto\.env` (`DB_PASSWORD`) |
+| Usuário administrativo | `root@localhost` |
+
+Credenciais e integração com o projeto:
+
+- As senhas **não** são versionadas: as da aplicação ficam em `C:\projeto\.env` (ignorado pelo Git); o `.env.example` é versionado sem senha.
+- A configuração do projeto fica em `C:\projeto\config\database.php`, lida pelas variáveis `DB_*` do `.env`.
+- Módulo PHP usado: `pdo_mysql` (habilitado).
+
+---
+
+## 7. Firewall / Acesso à internet
 
 Regras de entrada criadas (perfil `Any`, ação Allow):
 
@@ -180,7 +243,7 @@ Acesso público: `http://82.153.205.154/`
 
 ---
 
-## 7. Rede
+## 8. Rede
 
 | Item | Valor |
 |---|---|
@@ -193,14 +256,14 @@ Observação: a máquina possui IP público direto, portanto **não é necessár
 
 ---
 
-## 8. Ambiente / variáveis
+## 9. Ambiente / variáveis
 
 - `C:\php` foi adicionado ao **PATH do sistema** (comando `php` disponível em novos terminais).
 - Variáveis do FastCGI definidas no Apache: `PHPRC=C:/php`, `PATH` incluindo `C:/php`.
 
 ---
 
-## 9. Comandos úteis
+## 10. Comandos úteis
 
 ```powershell
 # Apache
@@ -227,6 +290,13 @@ composer install
 composer update
 composer require vendor/pacote
 
+# MySQL
+C:\mysql\bin\mysql.exe -u root -p -e "SHOW DATABASES;"   # conectar como root
+Get-Service MySQL84                                       # status do serviço
+Start-Service MySQL84                                     # iniciar
+Stop-Service MySQL84                                      # parar
+C:\mysql\bin\mysqld.exe --console                         # modo console (manual)
+
 # Logs
 Get-Content C:\Apache24\logs\error_log -Tail 50
 Get-Content C:\Apache24\logs\access_log -Tail 50
@@ -234,25 +304,27 @@ Get-Content C:\Apache24\logs\access_log -Tail 50
 
 ---
 
-## 10. Logs e arquivos
+## 11. Logs e arquivos
 
 | Arquivo | Conteúdo |
 |---|---|
 | `C:\Apache24\logs\error_log` | Erros/diagnóstico do Apache |
 | `C:\Apache24\logs\access_log` | Requisições HTTP |
 | `C:\Apache24\logs\httpd.pid` | PID do processo |
+| `C:\mysql\data\mysql-error.log` | Erros/diagnóstico do MySQL |
 
 ---
 
-## 11. Pendências / segurança
+## 12. Pendências / segurança
 
 - **HTTPS (443) não configurado** — `mod_ssl` desabilitado; apenas HTTP na porta 80.
+- **MySQL** — credenciais definidas na instalação e em `C:\projeto\.env` (guardar em cofre de senhas); escuta apenas em `127.0.0.1`; backups ainda não automatizados.
 - O PHP está exposto publicamente em modo de desenvolvimento. Recomendações:
   - restringir acesso por IP no Apache (bloco `<RequireAll>` / `Require ip`),
   - adicionar autenticação básica (`.htpasswd`),
   - ou colocar atrás de Cloudflare/proxy reverso com TLS.
 - Para domínio próprio: criar registro DNS tipo A apontando para `82.153.205.154`.
-- `public\index.php` e `public\.htaccess` estão vazios (a página responde em branco).
+- `public\index.php` é o front controller (autoload do Composer + `Core\Application::run`) e `public\.htaccess` reescreve as requisições para ele; as respostas saem em JSON no envelope padrão.
 
 Para remover as liberações de firewall:
 
