@@ -60,6 +60,24 @@ final class CbzExtractor
     }
 
     /**
+     * List the public paths of the pages already stored in a folder, ordered by file name.
+     * The stored names are a zero padded sequence, so the name order is the reading order.
+     * @param string $folder Sub directory the pages were extracted to, usually the chapter id
+     * @return list<string> Public paths of the stored pages, empty when the folder is missing
+     */
+    public function pages(string $folder): array
+    {
+        $target = $this->path($folder);
+        $files = is_dir($target) ? glob($target . '/*') ?: [] : [];
+
+        sort($files);
+
+        $prefix = rtrim($this->publicPrefix, '/') . '/' . trim(str_replace('\\', '/', $folder), '/');
+
+        return array_map(static fn (string $file): string => $prefix . '/' . basename($file), $files);
+    }
+
+    /**
      * Remove a previously extracted folder with its pages, ignoring a missing folder.
      * @param string $folder Folder passed to extract()
      */

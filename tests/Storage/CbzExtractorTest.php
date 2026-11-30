@@ -121,6 +121,24 @@ final class CbzExtractorTest extends TestCase
         $this->assertDirectoryDoesNotExist($this->directory);
     }
 
+    public function testListsTheStoredPagesInReadingOrder(): void
+    {
+        $archive = $this->archive(['001.jpg' => 'first', 'page_02.png' => 'second']);
+        $extractor = $this->extractor();
+
+        $extractor->extract($archive, '7');
+
+        $this->assertSame(
+            ['/uploads/chapters/7/0001.jpg', '/uploads/chapters/7/0002.png'],
+            $extractor->pages('7')
+        );
+    }
+
+    public function testListsNoPageForAMissingFolder(): void
+    {
+        $this->assertSame([], $this->extractor()->pages('missing'));
+    }
+
     private function extractor(): CbzExtractor
     {
         return new CbzExtractor($this->directory, '/uploads/chapters');

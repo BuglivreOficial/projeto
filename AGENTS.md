@@ -392,6 +392,8 @@ Endpoints **públicos** (sem `#[Auth]`) em `App\Controllers\Catalog\*` (tag `Cat
 |---|---|
 | `GET /mangas` | Lista os mangás ativos com busca, filtros e paginação. Devolve `items` (cada um como `Manga::toArray()`) e `meta` (`total`, `page`, `per_page`, `last_page`). |
 | `GET /mangas/{slug}` | Detalhe de um mangá ativo pelo **slug**, com `author` e `categories` resolvidos (objetos completos). Inexistente ou inativo responde `404`. |
+| `GET /mangas/{slug}/chapters` | Lista os capítulos do mangá ativo (mesmo `Chapter::toArray()`). Mangá inexistente ou inativo responde `404`. |
+| `GET /mangas/{slug}/chapters/{number}` | Detalhe do capítulo pelo **número** dentro do mangá, com `pages` (URLs públicas das imagens, na ordem de leitura). Mangá/capítulo inexistente ou inativo responde `404`. |
 | `GET /categories` | Lista as categorias ativas (mesmo `Category::toArray()`). Serve para o cliente montar os filtros. |
 
 Parâmetros de query de `GET /mangas` (todos opcionais):
@@ -407,7 +409,8 @@ Parâmetros de query de `GET /mangas` (todos opcionais):
 
 - `Core\Http\Request` agora expõe a query string: `Request::query(string $name, ?string $default = null): ?string` devolve o parâmetro (ou o default quando ausente/não escalar), e `Request::fromGlobals()` popula a query a partir de `$_GET`.
 - `App\Repositories\MangaRepository` ganhou `paginate(array $filters, int $page, int $perPage): array` (devolve `['items' => list<Manga>, 'total' => int]`, sempre com `is_active = 1` e filtros opcionais `search`/`categoryId`/`authorId`/`status`) e `findActiveBySlug()`; `App\Repositories\CategoryRepository` ganhou `allActive()`.
-- Os controllers recebem os repositórios por parâmetros opcionais, mantendo-se instanciáveis sem argumentos.
+- Os capítulos usam o `Core\Storage\CbzExtractor` (injetado no controller): o novo `pages(string $folder): list<string>` devolve as URLs públicas das páginas já gravadas, na ordem de leitura (nome = sequência zero-padded), e `[]` quando a pasta não existe.
+- Os controllers recebem os repositórios (e o extrator) por parâmetros opcionais, mantendo-se instanciáveis sem argumentos.
 
 ## Logging
 
