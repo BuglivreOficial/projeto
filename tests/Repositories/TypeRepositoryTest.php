@@ -61,6 +61,18 @@ final class TypeRepositoryTest extends TestCase
         $this->assertCount(2, $this->repository->all());
     }
 
+    public function testAllActiveReturnsOnlyActiveTypes(): void
+    {
+        $this->repository->create('Mangá');
+        $hidden = $this->repository->create('Webtoon');
+        $this->repository->deactivate($hidden->id);
+
+        $active = $this->repository->allActive();
+
+        $this->assertCount(1, $active);
+        $this->assertSame('Mangá', $active[0]->name);
+    }
+
     public function testFindBySlugReturnsType(): void
     {
         $this->repository->create('Webtoon');

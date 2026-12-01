@@ -19,6 +19,27 @@ final class CategoryRepository
     }
 
     /**
+     * List a page of categories.
+     * @param int $page 1-based page number
+     * @param int $perPage Number of categories per page
+     * @return array{items: list<Category>, total: int}
+     */
+    public function paginate(int $page, int $perPage): array
+    {
+        $total = (int) $this->pdo->query('SELECT COUNT(*) FROM categories')->fetchColumn();
+
+        $statement = $this->pdo->prepare('SELECT * FROM categories ORDER BY id LIMIT :limit OFFSET :offset');
+        $statement->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $statement->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
+        $statement->execute();
+
+        return [
+            'items' => array_map(static fn (array $row): Category => Category::fromRow($row), $statement->fetchAll()),
+            'total' => $total,
+        ];
+    }
+
+    /**
      * @return list<Category> Active categories ordered by id
      */
     public function allActive(): array

@@ -29,4 +29,8 @@ final class CreateMangaRequest
     #[Required]
     #[IsArray]
     public array $categories = [];
+
+    /** @var list<array{title?: string, type?: string}> Alternative titles (romaji, native, english, synonyms) */
+    #[IsArray]
+    public array $titles = [];
 }

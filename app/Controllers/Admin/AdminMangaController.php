@@ -1,14 +1,18 @@
 <?php
 namespace App\Controllers\Admin;
 
+use App\Models\Chapter;
 use App\Models\Manga;
+use App\Models\MangaTitle;
 use App\Models\User;
 use App\Repositories\AuthorRepository;
 use App\Repositories\CategoryRepository;
+use App\Repositories\ChapterRepository;
 use App\Repositories\MangaRepository;
 use App\Requests\CreateMangaRequest;
 use App\Requests\UpdateMangaRequest;
 use Core\Attributes\Auth;
+use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
 use Core\Attributes\Validate;
 use Core\Database\Database;
@@ -19,12 +23,15 @@ use Core\Http\Request;
 use Core\Http\Response;
 use Core\Http\UploadedFile;
 use Core\Security\AuthenticatedUser;
+use Core\Storage\CbzExtractor;
 use Core\Storage\FileStorage;
+use Core\Support\Pagination;
 
 /**
  * Manga administration. Moderators may list, create, update, activate and deactivate
  * mangas; only admins may delete them.
  */
+#[RateLimit(maxAttempts: 120, window: 60)]
 final class AdminMangaController
 {
     /** Roles allowed to manage mangas: moderators and admins. */
@@ -36,7 +43,9 @@ final class AdminMangaController
     private MangaRepository $mangas;
     private AuthorRepository $authors;
     private CategoryRepository $categories;
+    private ChapterRepository $chapters;
     private FileStorage $covers;
+    private CbzExtractor $pages;
 
     /**
      * The dependencies default to the real ones; the optional arguments keep the controller testable.
@@ -45,19 +54,32 @@ final class AdminMangaController
         ?MangaRepository $mangas = null,
         ?AuthorRepository $authors = null,
         ?CategoryRepository $categories = null,
-        ?FileStorage $covers = null
+        ?FileStorage $covers = null,
+        ?ChapterRepository $chapters = null,
+        ?CbzExtractor $pages = null
     ) {
         $this->mangas = $mangas ?? new MangaRepository(Database::connection());
         $this->authors = $authors ?? new AuthorRepository(Database::connection());
         $this->categories = $categories ?? new CategoryRepository(Database::connection());
         $this->covers = $covers ?? self::coverStorage();
+        $this->chapters = $chapters ?? new ChapterRepository(Database::connection());
+        $this->pages = $pages ?? self::pageExtractor();
     }
 
     #[Router('/admin/mangas', methods: ['GET'])]
     #[Auth(roles: self::MANAGERS)]
-    public function index(AuthenticatedUser $user): Response
+    public function index(Request $request, AuthenticatedUser $user): Response
     {
-        return Response::json(array_map(static fn (Manga $manga): array => $manga->toArray(), $this->mangas->all()));
+        $page = Pagination::page($request);
+        $perPage = Pagination::perPage($request);
+        $result = $this->mangas->paginateAll($page, $perPage);
+
+        return Response::json(Pagination::wrap(
+            array_map(static fn (Manga $manga): array => $manga->toArray(), $result['items']),
+            $result['total'],
+            $page,
+            $perPage
+        ));
     }
 
     #[Router('/admin/mangas', methods: ['POST'])]
@@ -67,6 +89,7 @@ final class AdminMangaController
     {
         $authorId = $this->assertAuthorIsValid($data->author_id);
         $categoryIds = $this->assertCategoriesAreValid($data->categories);
+        $titles = $this->assertTitlesAreValid($data->titles);
         $cover = $this->coverFrom($request, required: true);
 
         $this->assertNameIsAvailable($data->name);
@@ -77,7 +100,8 @@ final class AdminMangaController
             $data->synopsis,
             $data->status,
             $authorId,
-            $categoryIds
+            $categoryIds,
+            $titles
         );
 
         return Response::json($created->toArray(), 201, 'Manga created.');
@@ -95,13 +119,14 @@ final class AdminMangaController
         $status = $data->status ?? $target->status;
         $authorId = $data->author_id === null ? $target->authorId : $this->assertAuthorIsValid($data->author_id);
         $categoryIds = $data->categories === null ? null : $this->assertCategoriesAreValid($data->categories);
+        $titles = $data->titles === null ? null : $this->assertTitlesAreValid($data->titles);
 
         $this->assertNameIsAvailable($name, $target->id);
 
         $cover = $this->coverFrom($request, required: false);
         $coverPath = $cover === null ? $target->cover : $this->covers->store($cover);
 
-        $updated = $this->mangas->update($target->id, $name, $coverPath, $synopsis, $status, $authorId, $categoryIds);
+        $updated = $this->mangas->update($target->id, $name, $coverPath, $synopsis, $status, $authorId, $categoryIds, $titles);
 
         if ($cover !== null) {
             $this->covers->delete($target->cover);
@@ -135,9 +160,18 @@ final class AdminMangaController
     public function destroy(AuthenticatedUser $user, string $id): Response
     {
         $target = $this->find($id);
+        $chapterIds = array_map(
+            static fn (Chapter $chapter): int => $chapter->id,
+            $this->chapters->allByManga($target->id)
+        );
 
         $this->mangas->delete($target->id);
         $this->covers->delete($target->cover);
+
+        // The ON DELETE CASCADE drops the chapter rows, but their page folders live on disk.
+        foreach ($chapterIds as $chapterId) {
+            $this->pages->delete((string) $chapterId);
+        }
 
         return Response::json(null, 200, 'Manga deleted.');
     }
@@ -208,6 +242,39 @@ final class AdminMangaController
     }
 
     /**
+     * Validate the alternative titles: every entry must carry a non-empty title and a known type
+     * (defaulting to "synonym"), and each title must fit the column. A plain string is accepted as a synonym.
+     * @param list<mixed> $titles Titles sent by the client
+     * @return list<MangaTitle> Valid titles
+     */
+    private function assertTitlesAreValid(array $titles): array
+    {
+        $parsed = [];
+
+        foreach ($titles as $entry) {
+            $title = trim((string) (is_array($entry) ? ($entry['title'] ?? '') : $entry));
+
+            if ($title === '') {
+                throw new ValidationException(['titles' => ['Every title must have a non-empty value.']]);
+            }
+
+            if (mb_strlen($title) > 180) {
+                throw new ValidationException(['titles' => ['Every title must be at most 180 characters.']]);
+            }
+
+            $type = is_array($entry) ? (string) ($entry['type'] ?? MangaTitle::TYPE_SYNONYM) : MangaTitle::TYPE_SYNONYM;
+
+            if (!MangaTitle::isValidType($type)) {
+                throw new ValidationException(['titles' => ['The title type is invalid.']]);
+            }
+
+            $parsed[] = new MangaTitle($title, $type);
+        }
+
+        return $parsed;
+    }
+
+    /**
      * Validate the uploaded cover, if any, before it reaches the storage.
      */
     private function coverFrom(Request $request, bool $required): ?UploadedFile
@@ -245,5 +312,15 @@ final class AdminMangaController
         $config = require dirname(__DIR__, 3) . '/config/upload.php';
 
         return new FileStorage($config['covers_directory'], $config['covers_url']);
+    }
+
+    /**
+     * Build the page extractor from the upload configuration, used to drop the chapter pages on delete.
+     */
+    private static function pageExtractor(): CbzExtractor
+    {
+        $config = require dirname(__DIR__, 3) . '/config/upload.php';
+
+        return new CbzExtractor($config['chapters_directory'], $config['chapters_url']);
     }
 }

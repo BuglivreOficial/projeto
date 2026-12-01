@@ -1,0 +1,101 @@
+<?php
+namespace App\Repositories;
+
+use PDO;
+
+final class ReadingHistoryRepository
+{
+    public function __construct(private PDO $pdo) {}
+
+    /**
+     * Record the latest chapter a user read within a manga, replacing the previous progress.
+     * The timestamp is written explicitly so the application timezone is authoritative on both
+     * MySQL and SQLite (the column default only applies on insert).
+     * @param int $userId Account
+     * @param int $mangaId Manga being read
+     * @param int|null $chapterId Chapter the reader stopped at, or null when it is unknown
+     * @param string $chapterNumber Chapter number, kept even when the chapter is later removed
+     */
+    public function record(int $userId, int $mangaId, ?int $chapterId, string $chapterNumber): void
+    {
+        $existing = $this->pdo->prepare(
+            'SELECT id FROM reading_history WHERE user_id = :user_id AND manga_id = :manga_id LIMIT 1'
+        );
+        $existing->execute(['user_id' => $userId, 'manga_id' => $mangaId]);
+        $row = $existing->fetch();
+
+        $now = date('Y-m-d H:i:s');
+
+        if ($row === false) {
+            $statement = $this->pdo->prepare(
+                'INSERT INTO reading_history (user_id, manga_id, chapter_id, chapter_number, updated_at)
+                 VALUES (:user_id, :manga_id, :chapter_id, :chapter_number, :updated_at)'
+            );
+
+            $statement->execute([
+                'user_id' => $userId,
+                'manga_id' => $mangaId,
+                'chapter_id' => $chapterId,
+                'chapter_number' => $chapterNumber,
+                'updated_at' => $now,
+            ]);
+
+            return;
+        }
+
+        $statement = $this->pdo->prepare(
+            'UPDATE reading_history
+             SET chapter_id = :chapter_id, chapter_number = :chapter_number, updated_at = :updated_at
+             WHERE id = :id'
+        );
+
+        $statement->execute([
+            'chapter_id' => $chapterId,
+            'chapter_number' => $chapterNumber,
+            'updated_at' => $now,
+            'id' => (int) $row['id'],
+        ]);
+    }
+
+    /**
+     * List a page of the reader history, most recently read first, joined with the manga.
+     * @param int $userId Account
+     * @param int $page 1-based page number
+     * @param int $perPage Number of entries per page
+     * @return array{items: list<array>, total: int}
+     */
+    public function paginate(int $userId, int $page, int $perPage): array
+    {
+        $count = $this->pdo->prepare('SELECT COUNT(*) FROM reading_history WHERE user_id = :user_id');
+        $count->execute(['user_id' => $userId]);
+        $total = (int) $count->fetchColumn();
+
+        $statement = $this->pdo->prepare(
+            'SELECT h.manga_id, h.chapter_id, h.chapter_number, h.updated_at,
+                    m.name AS manga_name, m.slug AS manga_slug, m.cover AS manga_cover
+             FROM reading_history h
+             JOIN mangas m ON m.id = h.manga_id
+             WHERE h.user_id = :user_id
+             ORDER BY h.updated_at DESC, h.id DESC LIMIT :limit OFFSET :offset'
+        );
+
+        $statement->bindValue(':user_id', $userId, PDO::PARAM_INT);
+        $statement->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $statement->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
+        $statement->execute();
+
+        $items = array_map(static fn (array $row): array => [
+            'manga_id' => (int) $row['manga_id'],
+            'chapter_id' => $row['chapter_id'] === null ? null : (int) $row['chapter_id'],
+            'chapter_number' => (string) $row['chapter_number'],
+            'updated_at' => (string) $row['updated_at'],
+            'manga' => [
+                'name' => (string) $row['manga_name'],
+                'slug' => (string) $row['manga_slug'],
+                'cover' => (string) $row['manga_cover'],
+            ],
+        ], $statement->fetchAll());
+
+        return ['items' => $items, 'total' => $total];
+    }
+}

@@ -1,0 +1,82 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * Command line entry point for maintenance tasks. The search index is derived from MySQL, so these
+ * commands are the only place that talks to the search engine directly:
+ *
+ *   php bin/console search:setup     create the index with its settings
+ *   php bin/console search:reindex   drop the index content and index every manga
+ *   php bin/console search:sync      apply the pending outbox operations
+ */
+
+use App\Repositories\MangaRepository;
+use App\Repositories\SearchOutboxRepository;
+use App\Search\MangaIndexer;
+use Core\Database\Database;
+use Core\Search\MeilisearchEngine;
+use Core\Search\SearchEngineFactory;
+use Dotenv\Dotenv;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+$basePath = dirname(__DIR__);
+Dotenv::createImmutable($basePath)->safeLoad();
+
+$usage = <<<'TXT'
+Usage: php bin/console <command>
+
+Commands:
+  search:setup     Create the search index with its settings.
+  search:reindex   Rebuild the whole search index from MySQL.
+  search:sync      Apply the pending outbox operations.
+TXT;
+
+$command = $argv[1] ?? 'help';
+
+if ($command === 'help' || $command === '--help' || $command === '-h') {
+    fwrite(STDOUT, $usage . "\n");
+    exit(0);
+}
+
+if (!in_array($command, ['search:setup', 'search:reindex', 'search:sync'], true)) {
+    fwrite(STDERR, 'Unknown command: ' . $command . "\n\n" . $usage . "\n");
+    exit(1);
+}
+
+$engine = SearchEngineFactory::fromConfig();
+
+if ($engine === null) {
+    fwrite(STDERR, 'The search driver is not "meilisearch". Set SEARCH_DRIVER=meilisearch in .env.' . "\n");
+    exit(1);
+}
+
+$pdo = Database::connection();
+$indexer = new MangaIndexer(new MangaRepository($pdo), new SearchOutboxRepository($pdo), $engine);
+
+try {
+    switch ($command) {
+        case 'search:setup':
+            $engine->setup();
+            fwrite(STDOUT, 'Search index configured.' . "\n");
+            break;
+
+        case 'search:reindex':
+            $indexed = $indexer->reindex();
+
+            if ($engine instanceof MeilisearchEngine) {
+                $engine->waitForPendingTasks();
+            }
+
+            fwrite(STDOUT, 'Indexed ' . $indexed . ' manga(s).' . "\n");
+            break;
+
+        case 'search:sync':
+            $processed = $indexer->sync();
+            fwrite(STDOUT, 'Applied ' . $processed . ' outbox operation(s).' . "\n");
+            break;
+    }
+} catch (Throwable $exception) {
+    fwrite(STDERR, 'Error: ' . $exception->getMessage() . "\n");
+    exit(1);
+}

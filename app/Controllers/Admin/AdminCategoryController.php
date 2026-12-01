@@ -7,18 +7,22 @@ use App\Repositories\CategoryRepository;
 use App\Requests\CreateCategoryRequest;
 use App\Requests\UpdateCategoryRequest;
 use Core\Attributes\Auth;
+use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
 use Core\Attributes\Validate;
 use Core\Database\Database;
 use Core\Exceptions\ConflictException;
 use Core\Exceptions\NotFoundException;
+use Core\Http\Request;
 use Core\Http\Response;
 use Core\Security\AuthenticatedUser;
+use Core\Support\Pagination;
 
 /**
  * Manga category administration. Moderators may list, create, update, activate and
  * deactivate categories; only admins may delete them.
  */
+#[RateLimit(maxAttempts: 120, window: 60)]
 final class AdminCategoryController
 {
     /** Roles allowed to manage categories: moderators and admins. */
@@ -36,9 +40,18 @@ final class AdminCategoryController
 
     #[Router('/admin/categories', methods: ['GET'])]
     #[Auth(roles: self::MANAGERS)]
-    public function index(AuthenticatedUser $user): Response
+    public function index(Request $request, AuthenticatedUser $user): Response
     {
-        return Response::json(array_map(static fn (Category $model): array => $model->toArray(), $this->categories->all()));
+        $page = Pagination::page($request);
+        $perPage = Pagination::perPage($request);
+        $result = $this->categories->paginate($page, $perPage);
+
+        return Response::json(Pagination::wrap(
+            array_map(static fn (Category $model): array => $model->toArray(), $result['items']),
+            $result['total'],
+            $page,
+            $perPage
+        ));
     }
 
     #[Router('/admin/categories', methods: ['POST'])]

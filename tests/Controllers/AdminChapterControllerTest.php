@@ -55,6 +55,22 @@ final class AdminChapterControllerTest extends TestCase
             )'
         );
         $this->pdo->exec(
+            'CREATE TABLE manga_titles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                type TEXT NOT NULL DEFAULT \'synonym\',
+                UNIQUE (manga_id, title)
+            )'
+        );
+        $this->pdo->exec(
+            'CREATE TABLE search_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL,
+                operation TEXT NOT NULL
+            )'
+        );
+        $this->pdo->exec(
             'CREATE TABLE chapters (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 manga_id INTEGER NOT NULL,

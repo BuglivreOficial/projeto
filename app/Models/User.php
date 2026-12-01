@@ -19,6 +19,7 @@ final class User
      * @param string $passwordHash Hashed password (never exposed in responses)
      * @param string|null $bannedAt Timestamp of the ban, or null when the account is active
      * @param int $tokenVersion Generation of the issued tokens; bumped to revoke every existing token
+     * @param string|null $emailVerifiedAt Timestamp the email was confirmed, or null while it is unverified
      */
     public function __construct(
         public readonly int $id,
@@ -28,7 +29,8 @@ final class User
         public readonly string $role,
         public readonly string $passwordHash,
         public readonly ?string $bannedAt = null,
-        public readonly int $tokenVersion = 0
+        public readonly int $tokenVersion = 0,
+        public readonly ?string $emailVerifiedAt = null
     ) {}
 
     /**
@@ -45,7 +47,8 @@ final class User
             (string) $row['role'],
             (string) $row['password_hash'],
             isset($row['banned_at']) ? (string) $row['banned_at'] : null,
-            isset($row['token_version']) ? (int) $row['token_version'] : 0
+            isset($row['token_version']) ? (int) $row['token_version'] : 0,
+            isset($row['email_verified_at']) ? (string) $row['email_verified_at'] : null
         );
     }
 
@@ -55,6 +58,14 @@ final class User
     public function isBanned(): bool
     {
         return $this->bannedAt !== null;
+    }
+
+    /**
+     * Whether the email address was already confirmed.
+     */
+    public function isEmailVerified(): bool
+    {
+        return $this->emailVerifiedAt !== null;
     }
 
     /**
@@ -69,6 +80,7 @@ final class User
             'email' => $this->email,
             'role' => $this->role,
             'banned_at' => $this->bannedAt,
+            'email_verified_at' => $this->emailVerifiedAt,
         ];
     }
 }

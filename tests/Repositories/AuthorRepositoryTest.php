@@ -61,6 +61,18 @@ final class AuthorRepositoryTest extends TestCase
         $this->assertCount(2, $this->repository->all());
     }
 
+    public function testAllActiveReturnsOnlyActiveAuthors(): void
+    {
+        $this->repository->create('Eiichiro Oda');
+        $hidden = $this->repository->create('Masashi Kishimoto');
+        $this->repository->deactivate($hidden->id);
+
+        $active = $this->repository->allActive();
+
+        $this->assertCount(1, $active);
+        $this->assertSame('Eiichiro Oda', $active[0]->name);
+    }
+
     public function testFindBySlugReturnsAuthor(): void
     {
         $this->repository->create('Eiichiro Oda');

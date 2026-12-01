@@ -3,8 +3,10 @@ namespace Tests\Controllers;
 
 use App\Controllers\Admin\AdminMangaController;
 use App\Models\Manga;
+use App\Models\MangaTitle;
 use App\Repositories\AuthorRepository;
 use App\Repositories\CategoryRepository;
+use App\Repositories\ChapterRepository;
 use App\Repositories\MangaRepository;
 use App\Requests\CreateMangaRequest;
 use App\Requests\UpdateMangaRequest;
@@ -15,6 +17,7 @@ use Core\Http\Request;
 use Core\Http\Response;
 use Core\Http\UploadedFile;
 use Core\Security\AuthenticatedUser;
+use Core\Storage\CbzExtractor;
 use Core\Storage\FileStorage;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -25,11 +28,13 @@ final class AdminMangaControllerTest extends TestCase
     private const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
     private string $directory;
+    private string $pagesDirectory;
 
     /** @var list<string> Source files created by the test, removed on tearDown */
     private array $sources = [];
 
     private MangaRepository $mangas;
+    private ChapterRepository $chapters;
     private AdminMangaController $controller;
 
     protected function setUp(): void
@@ -57,6 +62,22 @@ final class AdminMangaControllerTest extends TestCase
             )'
         );
         $pdo->exec(
+            'CREATE TABLE manga_titles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                type TEXT NOT NULL DEFAULT \'synonym\',
+                UNIQUE (manga_id, title)
+            )'
+        );
+        $pdo->exec(
+            'CREATE TABLE search_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL,
+                operation TEXT NOT NULL
+            )'
+        );
+        $pdo->exec(
             'CREATE TABLE authors (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
@@ -72,6 +93,15 @@ final class AdminMangaControllerTest extends TestCase
                 is_active INTEGER NOT NULL DEFAULT 1
             )'
         );
+        $pdo->exec(
+            'CREATE TABLE chapters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL,
+                number TEXT NOT NULL,
+                title TEXT NULL,
+                pages_count INTEGER NOT NULL DEFAULT 0
+            )'
+        );
 
         $authors = new AuthorRepository($pdo);
         $authors->create('Eiichiro Oda');
@@ -81,24 +111,23 @@ final class AdminMangaControllerTest extends TestCase
         $categories->create('Aventura');
 
         $this->directory = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'traecode-covers-' . bin2hex(random_bytes(8));
+        $this->pagesDirectory = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'traecode-pages-' . bin2hex(random_bytes(8));
         $this->mangas = new MangaRepository($pdo);
+        $this->chapters = new ChapterRepository($pdo);
         $this->controller = new AdminMangaController(
             $this->mangas,
             $authors,
             $categories,
-            new FileStorage($this->directory, '/uploads/covers')
+            new FileStorage($this->directory, '/uploads/covers'),
+            $this->chapters,
+            new CbzExtractor($this->pagesDirectory, '/uploads/chapters')
         );
     }
 
     protected function tearDown(): void
     {
-        if (is_dir($this->directory)) {
-            foreach (glob($this->directory . '/*') ?: [] as $file) {
-                @unlink($file);
-            }
-
-            @rmdir($this->directory);
-        }
+        $this->removeDirectory($this->directory);
+        $this->removeDirectory($this->pagesDirectory);
 
         foreach ($this->sources as $file) {
             if (is_file($file)) {
@@ -109,15 +138,29 @@ final class AdminMangaControllerTest extends TestCase
         $this->sources = [];
     }
 
+    private function removeDirectory(string $directory): void
+    {
+        if (!is_dir($directory)) {
+            return;
+        }
+
+        foreach (glob($directory . '/*') ?: [] as $entry) {
+            is_dir($entry) ? $this->removeDirectory($entry) : @unlink($entry);
+        }
+
+        @rmdir($directory);
+    }
+
     public function testIndexListsEveryManga(): void
     {
         $this->controller->store($this->coverRequest(), $this->moderator(), $this->createRequest());
 
-        $response = $this->controller->index($this->moderator());
+        $response = $this->controller->index($this->request(), $this->moderator());
 
         $this->assertSame(200, $response->status());
-        $this->assertCount(1, $response->data());
-        $this->assertSame('one-piece', $response->data()[0]['slug']);
+        $items = $response->data()['items'];
+        $this->assertCount(1, $items);
+        $this->assertSame('one-piece', $items[0]['slug']);
     }
 
     public function testStoreCreatesMangaWithCover(): void
@@ -132,6 +175,61 @@ final class AdminMangaControllerTest extends TestCase
         $this->assertSame([1], $response->data()['category_ids']);
         $this->assertTrue($response->data()['active']);
         $this->assertStringStartsWith('/uploads/covers/', $response->data()['cover']);
+    }
+
+    public function testStoreStoresAlternativeTitles(): void
+    {
+        $request = $this->createRequest(titles: [
+            ['title' => 'Attack on Titan', 'type' => 'english'],
+            ['title' => 'AoT', 'type' => 'abbreviation'],
+        ]);
+
+        $response = $this->controller->store($this->coverRequest(), $this->moderator(), $request);
+
+        $this->assertSame(201, $response->status());
+        $this->assertCount(2, $response->data()['titles']);
+        $this->assertSame('Attack on Titan', $response->data()['titles'][0]['title']);
+        $this->assertSame('abbreviation', $response->data()['titles'][1]['type']);
+    }
+
+    public function testStoreAcceptsPlainStringTitlesAsSynonyms(): void
+    {
+        $response = $this->controller->store($this->coverRequest(), $this->moderator(), $this->createRequest(titles: ['One Piece']));
+
+        $this->assertCount(1, $response->data()['titles']);
+        $this->assertSame('synonym', $response->data()['titles'][0]['type']);
+    }
+
+    public function testStoreRejectsAnInvalidTitleType(): void
+    {
+        $this->expectException(ValidationException::class);
+
+        $this->controller->store(
+            $this->coverRequest(),
+            $this->moderator(),
+            $this->createRequest(titles: [['title' => 'OP', 'type' => 'unknown']])
+        );
+    }
+
+    public function testStoreRejectsAnEmptyTitle(): void
+    {
+        $this->expectException(ValidationException::class);
+
+        $this->controller->store($this->coverRequest(), $this->moderator(), $this->createRequest(titles: [['title' => '  ']]));
+    }
+
+    public function testUpdateReplacesTitles(): void
+    {
+        $created = $this->storeOnePiece();
+
+        $request = new UpdateMangaRequest();
+        $request->titles = [['title' => 'Wan Pisu', 'type' => 'romaji']];
+
+        $response = $this->controller->update($this->requestWithCover(), $this->moderator(), $request, (string) $created->data()['id']);
+
+        $this->assertCount(1, $response->data()['titles']);
+        $this->assertSame('Wan Pisu', $response->data()['titles'][0]['title']);
+        $this->assertSame(MangaTitle::TYPE_ROMAJI, $response->data()['titles'][0]['type']);
     }
 
     public function testStoreRejectsDuplicatedName(): void
@@ -285,6 +383,21 @@ final class AdminMangaControllerTest extends TestCase
         $this->controller->destroy($this->admin(), '999');
     }
 
+    public function testDestroyRemovesTheChapterPagesFromDisk(): void
+    {
+        $created = $this->storeOnePiece();
+        $mangaId = (int) $created->data()['id'];
+        $chapter = $this->chapters->create($mangaId, '1', null);
+
+        $folder = $this->pagesDirectory . DIRECTORY_SEPARATOR . $chapter->id;
+        mkdir($folder, 0777, true);
+        file_put_contents($folder . DIRECTORY_SEPARATOR . '0001.jpg', 'page');
+
+        $this->controller->destroy($this->admin(), (string) $mangaId);
+
+        $this->assertDirectoryDoesNotExist($folder);
+    }
+
     private function storeOnePiece(): Response
     {
         return $this->controller->store($this->coverRequest(), $this->moderator(), $this->createRequest());
@@ -292,11 +405,13 @@ final class AdminMangaControllerTest extends TestCase
 
     /**
      * @param list<int> $categories
+     * @param list<mixed> $titles
      */
     private function createRequest(
         string $name = 'One Piece',
         array $categories = [1],
-        string $authorId = '1'
+        string $authorId = '1',
+        array $titles = []
     ): CreateMangaRequest {
         $request = new CreateMangaRequest();
         $request->name = $name;
@@ -304,6 +419,7 @@ final class AdminMangaControllerTest extends TestCase
         $request->status = Manga::STATUS_IN_PROGRESS;
         $request->author_id = $authorId;
         $request->categories = $categories;
+        $request->titles = $titles;
 
         return $request;
     }
@@ -340,6 +456,11 @@ final class AdminMangaControllerTest extends TestCase
     private function moderator(int $id = 9): AuthenticatedUser
     {
         return new AuthenticatedUser($id, 'mod@example.com', 'moderador');
+    }
+
+    private function request(array $query = []): Request
+    {
+        return new Request('GET', '/admin/mangas', '127.0.0.1', [], [], [], $query);
     }
 
     private function admin(int $id = 8): AuthenticatedUser

@@ -20,6 +20,27 @@ final class UserRepository implements TokenVersionStore
     }
 
     /**
+     * List a page of users.
+     * @param int $page 1-based page number
+     * @param int $perPage Number of users per page
+     * @return array{items: list<User>, total: int}
+     */
+    public function paginate(int $page, int $perPage): array
+    {
+        $total = (int) $this->pdo->query('SELECT COUNT(*) FROM users')->fetchColumn();
+
+        $statement = $this->pdo->prepare('SELECT * FROM users ORDER BY id LIMIT :limit OFFSET :offset');
+        $statement->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $statement->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
+        $statement->execute();
+
+        return [
+            'items' => array_map(static fn (array $row): User => User::fromRow($row), $statement->fetchAll()),
+            'total' => $total,
+        ];
+    }
+
+    /**
      * @param int $id Primary key
      */
     public function findById(int $id): ?User
@@ -127,6 +148,36 @@ final class UserRepository implements TokenVersionStore
             'password_hash' => $passwordHash,
             'id' => $id,
         ]);
+    }
+
+    /**
+     * Mark the email of a user as confirmed and return the stored record.
+     * @param int $id Primary key
+     * @param string $verifiedAt Confirmation timestamp, kept away from NOW() so the application timezone is authoritative
+     */
+    public function markEmailVerified(int $id, string $verifiedAt): User
+    {
+        $statement = $this->pdo->prepare('UPDATE users SET email_verified_at = :email_verified_at WHERE id = :id');
+
+        $statement->execute([
+            'email_verified_at' => $verifiedAt,
+            'id' => $id,
+        ]);
+
+        return $this->findById($id);
+    }
+
+    /**
+     * Clear the email confirmation of a user (used when the address changes) and return the stored record.
+     * @param int $id Primary key
+     */
+    public function unverifyEmail(int $id): User
+    {
+        $statement = $this->pdo->prepare('UPDATE users SET email_verified_at = NULL WHERE id = :id');
+
+        $statement->execute(['id' => $id]);
+
+        return $this->findById($id);
     }
 
     /**

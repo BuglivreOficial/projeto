@@ -3,6 +3,7 @@ namespace Core;
 
 use App\Repositories\UserRepository;
 use Core\Database\Database;
+use Core\Http\Cors;
 use Core\Http\Dispatcher;
 use Core\Http\ExceptionHandler;
 use Core\Http\RateLimiter;
@@ -58,13 +59,22 @@ final class Application
 
         $handler = new ExceptionHandler((bool) $this->config->get('app.debug', false), $logger);
 
+        $cors = Cors::fromConfig((array) $this->config->get('cors', []));
+
         $request = Request::fromGlobals();
         $startedAt = microtime(true);
 
-        try {
-            $response = $router->handle($request);
-        } catch (Throwable $e) {
-            $response = $handler->render($e);
+        if ($request->method === 'OPTIONS') {
+            // Answer the CORS preflight without matching a route: a browser sends it for any path.
+            $response = Response::json(null, 204)->withHeaders($cors->preflightHeaders($request));
+        } else {
+            try {
+                $response = $router->handle($request);
+            } catch (Throwable $e) {
+                $response = $handler->render($e);
+            }
+
+            $response = $response->withHeaders($cors->headers($request));
         }
 
         $this->logAccess($logger, $request, $response, $startedAt);

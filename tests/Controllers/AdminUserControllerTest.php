@@ -8,6 +8,7 @@ use App\Requests\UpdateUserRequest;
 use Core\Exceptions\ConflictException;
 use Core\Exceptions\ForbiddenException;
 use Core\Exceptions\NotFoundException;
+use Core\Http\Request;
 use Core\Security\AuthenticatedUser;
 use Core\Security\TokenVersionGuard;
 use PDO;
@@ -48,12 +49,14 @@ final class AdminUserControllerTest extends TestCase
 
     public function testIndexListsEveryUser(): void
     {
-        $response = $this->controller->index($this->moderator());
+        $response = $this->controller->index($this->request(), $this->moderator());
 
         $this->assertSame(200, $response->status());
-        $this->assertCount(1, $response->data());
-        $this->assertSame('ana@example.com', $response->data()[0]['email']);
-        $this->assertArrayNotHasKey('password_hash', $response->data()[0]);
+        $items = $response->data()['items'];
+        $this->assertCount(1, $items);
+        $this->assertSame('ana@example.com', $items[0]['email']);
+        $this->assertArrayNotHasKey('password_hash', $items[0]);
+        $this->assertSame(1, $response->data()['meta']['total']);
     }
 
     public function testStoreCreatesUserWithHashedPasswordAndAssignedRole(): void
@@ -281,6 +284,11 @@ final class AdminUserControllerTest extends TestCase
     private function moderator(int $id = 9): AuthenticatedUser
     {
         return new AuthenticatedUser($id, 'mod@example.com', 'moderador');
+    }
+
+    private function request(array $query = []): Request
+    {
+        return new Request('GET', '/admin/users', '127.0.0.1', [], [], [], $query);
     }
 
     private function admin(int $id = 8): AuthenticatedUser

@@ -2,6 +2,7 @@
 namespace App\Repositories;
 
 use App\Models\Manga;
+use App\Models\MangaTitle;
 use PDO;
 use Throwable;
 
@@ -10,22 +11,29 @@ final class MangaRepository
     public function __construct(private PDO $pdo) {}
 
     /**
-     * @return list<Manga> Every manga ordered by id, with its category ids
+     * @return list<Manga> Every manga ordered by id, with its category ids and titles
      */
     public function all(): array
     {
-        $rows = $this->pdo->query('SELECT * FROM mangas ORDER BY id')->fetchAll();
+        return $this->hydrate($this->pdo->query('SELECT * FROM mangas ORDER BY id')->fetchAll());
+    }
 
-        if ($rows === []) {
-            return [];
-        }
+    /**
+     * List every manga, active or not, paginated. Used by the admin listing.
+     * @param int $page 1-based page number
+     * @param int $perPage Number of mangas per page
+     * @return array{items: list<Manga>, total: int} Page of mangas with its ids, plus the total
+     */
+    public function paginateAll(int $page, int $perPage): array
+    {
+        $total = (int) $this->pdo->query('SELECT COUNT(*) FROM mangas')->fetchColumn();
 
-        $categories = $this->categoriesForAll($rows);
+        $statement = $this->pdo->prepare('SELECT * FROM mangas ORDER BY id LIMIT :limit OFFSET :offset');
+        $statement->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $statement->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
+        $statement->execute();
 
-        return array_map(
-            static fn (array $row): Manga => Manga::fromRow($row, $categories[(int) $row['id']] ?? []),
-            $rows
-        );
+        return ['items' => $this->hydrate($statement->fetchAll()), 'total' => $total];
     }
 
     /**
@@ -44,7 +52,7 @@ final class MangaRepository
         $search = trim((string) ($filters['search'] ?? ''));
 
         if ($search !== '') {
-            $conditions[] = 'm.name LIKE :search';
+            $conditions[] = '(m.name LIKE :search OR EXISTS (SELECT 1 FROM manga_titles t WHERE t.manga_id = m.id AND t.title LIKE :search))';
             $parameters['search'] = '%' . $search . '%';
         }
 
@@ -81,20 +89,63 @@ final class MangaRepository
         $statement->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
         $statement->execute();
 
-        $rows = $statement->fetchAll();
+        return ['items' => $this->hydrate($statement->fetchAll()), 'total' => $total];
+    }
 
+    /**
+     * List the active mangas that have chapters, most recently updated first. The update time is
+     * the newest chapter of each manga, so a freshly published chapter bumps the manga to the top.
+     * @param int $page 1-based page number
+     * @param int $perPage Number of mangas per page
+     * @return array{items: list<Manga>, total: int} Page of mangas with its category ids, plus the total of matches
+     */
+    public function recent(int $page, int $perPage): array
+    {
+        $total = (int) $this->pdo->query(
+            'SELECT COUNT(DISTINCT m.id) FROM mangas m
+             JOIN chapters c ON c.manga_id = m.id
+             WHERE m.is_active = 1'
+        )->fetchColumn();
+
+        $statement = $this->pdo->prepare(
+            'SELECT m.*, MAX(c.created_at) AS last_chapter_at
+             FROM mangas m
+             JOIN chapters c ON c.manga_id = m.id
+             WHERE m.is_active = 1
+             GROUP BY m.id
+             ORDER BY last_chapter_at DESC, m.id DESC
+             LIMIT :limit OFFSET :offset'
+        );
+
+        $statement->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $statement->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
+        $statement->execute();
+
+        return ['items' => $this->hydrate($statement->fetchAll()), 'total' => $total];
+    }
+
+    /**
+     * Attach the category ids and titles to a set of manga rows.
+     * @param array $rows Rows of the mangas table
+     * @return list<Manga>
+     */
+    private function hydrate(array $rows): array
+    {
         if ($rows === []) {
-            return ['items' => [], 'total' => $total];
+            return [];
         }
 
         $categories = $this->categoriesForAll($rows);
+        $titles = $this->titlesForAll($rows);
 
-        $items = array_map(
-            static fn (array $row): Manga => Manga::fromRow($row, $categories[(int) $row['id']] ?? []),
+        return array_map(
+            static fn (array $row): Manga => Manga::fromRow(
+                $row,
+                $categories[(int) $row['id']] ?? [],
+                $titles[(int) $row['id']] ?? []
+            ),
             $rows
         );
-
-        return ['items' => $items, 'total' => $total];
     }
 
     /**
@@ -146,8 +197,51 @@ final class MangaRepository
     }
 
     /**
-     * Insert a manga with its categories, deriving the slug from the name, and return the stored record.
+     * Load the mangas addressed by the given ids, keeping the requested order and carrying their
+     * category ids and titles. Used to hydrate a page of ids returned by the search engine.
+     * @param list<int> $ids Manga ids, in the order they should come back
+     * @return list<Manga> Mangas found, in the requested order
+     */
+    public function findManyByIds(array $ids): array
+    {
+        $ids = array_values(array_unique(array_map('intval', $ids)));
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $statement = $this->pdo->prepare('SELECT * FROM mangas WHERE id IN (' . $placeholders . ')');
+        $statement->execute($ids);
+
+        $rows = [];
+
+        foreach ($statement->fetchAll() as $row) {
+            $rows[(int) $row['id']] = $row;
+        }
+
+        if ($rows === []) {
+            return [];
+        }
+
+        $categories = $this->categoriesForAll($rows);
+        $titles = $this->titlesForAll($rows);
+
+        $mangas = [];
+
+        foreach ($ids as $id) {
+            if (isset($rows[$id])) {
+                $mangas[] = Manga::fromRow($rows[$id], $categories[$id] ?? [], $titles[$id] ?? []);
+            }
+        }
+
+        return $mangas;
+    }
+
+    /**
+     * Insert a manga with its categories and titles, deriving the slug from the name, and return the stored record.
      * @param list<int> $categoryIds Associated category ids
+     * @param list<MangaTitle> $titles Alternative titles
      */
     public function create(
         string $name,
@@ -155,7 +249,8 @@ final class MangaRepository
         string $synopsis,
         string $status,
         int $authorId,
-        array $categoryIds
+        array $categoryIds,
+        array $titles = []
     ): Manga {
         $this->pdo->beginTransaction();
 
@@ -176,6 +271,8 @@ final class MangaRepository
 
             $id = (int) $this->pdo->lastInsertId();
             $this->syncCategories($id, $categoryIds);
+            $this->syncTitles($id, $titles);
+            $this->enqueue($id, 'upsert');
 
             $this->pdo->commit();
         } catch (Throwable $exception) {
@@ -189,9 +286,10 @@ final class MangaRepository
 
     /**
      * Update a manga, regenerating the slug, and return the stored record.
-     * Categories are replaced only when the list is provided.
+     * Categories and titles are replaced only when the list is provided.
      * @param int $id Primary key
      * @param list<int>|null $categoryIds Associated category ids, or null to leave them unchanged
+     * @param list<MangaTitle>|null $titles Alternative titles, or null to leave them unchanged
      */
     public function update(
         int $id,
@@ -200,7 +298,8 @@ final class MangaRepository
         string $synopsis,
         string $status,
         int $authorId,
-        ?array $categoryIds = null
+        ?array $categoryIds = null,
+        ?array $titles = null
     ): Manga {
         $this->pdo->beginTransaction();
 
@@ -225,6 +324,12 @@ final class MangaRepository
             if ($categoryIds !== null) {
                 $this->syncCategories($id, $categoryIds);
             }
+
+            if ($titles !== null) {
+                $this->syncTitles($id, $titles);
+            }
+
+            $this->enqueue($id, 'upsert');
 
             $this->pdo->commit();
         } catch (Throwable $exception) {
@@ -255,7 +360,7 @@ final class MangaRepository
     }
 
     /**
-     * Permanently remove a manga and its category associations.
+     * Permanently remove a manga, its category associations and its titles.
      * @param int $id Primary key
      */
     public function delete(int $id): void
@@ -263,7 +368,12 @@ final class MangaRepository
         $this->pdo->beginTransaction();
 
         try {
+            $this->enqueue($id, 'delete');
+
             $statement = $this->pdo->prepare('DELETE FROM manga_categories WHERE manga_id = :manga_id');
+            $statement->execute(['manga_id' => $id]);
+
+            $statement = $this->pdo->prepare('DELETE FROM manga_titles WHERE manga_id = :manga_id');
             $statement->execute(['manga_id' => $id]);
 
             $statement = $this->pdo->prepare('DELETE FROM mangas WHERE id = :id');
@@ -289,7 +399,23 @@ final class MangaRepository
             'id' => $id,
         ]);
 
+        $this->enqueue($id, 'upsert');
+
         return $this->findById($id);
+    }
+
+    /**
+     * Record a search index operation to be drained later by the "search:sync" command, so the
+     * administration flow never waits on the search engine.
+     * @param int $mangaId Manga primary key the operation refers to
+     * @param string $operation "upsert" to (re)index the manga, "delete" to evict it
+     */
+    private function enqueue(int $mangaId, string $operation): void
+    {
+        $statement = $this->pdo->prepare(
+            'INSERT INTO search_outbox (manga_id, operation) VALUES (:manga_id, :operation)'
+        );
+        $statement->execute(['manga_id' => $mangaId, 'operation' => $operation]);
     }
 
     /**
@@ -341,11 +467,13 @@ final class MangaRepository
 
     /**
      * @param array|false $row Fetched row
-     * @param int $id Manga primary key whose categories are loaded
+     * @param int $id Manga primary key whose categories and titles are loaded
      */
     private function first(array|false $row, int $id): ?Manga
     {
-        return $row === false ? null : Manga::fromRow($row, $this->categoriesOf($id));
+        return $row === false
+            ? null
+            : Manga::fromRow($row, $this->categoriesOf($id), $this->titlesOf($id));
     }
 
     /**
@@ -360,5 +488,80 @@ final class MangaRepository
         $statement->execute(['manga_id' => $mangaId]);
 
         return array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN));
+    }
+
+    /**
+     * Replace the alternative titles of a manga, deduplicating by title text.
+     * @param int $mangaId Manga primary key
+     * @param list<MangaTitle> $titles Titles to store
+     */
+    private function syncTitles(int $mangaId, array $titles): void
+    {
+        $statement = $this->pdo->prepare('DELETE FROM manga_titles WHERE manga_id = :manga_id');
+        $statement->execute(['manga_id' => $mangaId]);
+
+        if ($titles === []) {
+            return;
+        }
+
+        $statement = $this->pdo->prepare(
+            'INSERT INTO manga_titles (manga_id, title, type) VALUES (:manga_id, :title, :type)'
+        );
+
+        $seen = [];
+
+        foreach ($titles as $title) {
+            $name = trim($title->title);
+
+            if ($name === '' || isset($seen[$name])) {
+                continue;
+            }
+
+            $seen[$name] = true;
+
+            $statement->execute([
+                'manga_id' => $mangaId,
+                'title' => $name,
+                'type' => $title->type,
+            ]);
+        }
+    }
+
+    /**
+     * @param int $mangaId Manga primary key
+     * @return list<MangaTitle> Titles ordered by insertion
+     */
+    private function titlesOf(int $mangaId): array
+    {
+        $statement = $this->pdo->prepare(
+            'SELECT title, type FROM manga_titles WHERE manga_id = :manga_id ORDER BY id'
+        );
+        $statement->execute(['manga_id' => $mangaId]);
+
+        return array_map(static fn (array $row): MangaTitle => MangaTitle::fromRow($row), $statement->fetchAll());
+    }
+
+    /**
+     * @param list<array> $rows Fetched manga rows
+     * @return array<int, list<MangaTitle>> Titles indexed by manga id
+     */
+    private function titlesForAll(array $rows): array
+    {
+        $ids = array_map('intval', array_column($rows, 'id'));
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+
+        $statement = $this->pdo->prepare(
+            'SELECT manga_id, title, type FROM manga_titles WHERE manga_id IN (' . $placeholders . ')
+             ORDER BY manga_id, id'
+        );
+        $statement->execute($ids);
+
+        $grouped = [];
+
+        foreach ($statement->fetchAll() as $row) {
+            $grouped[(int) $row['manga_id']][] = MangaTitle::fromRow($row);
+        }
+
+        return $grouped;
     }
 }

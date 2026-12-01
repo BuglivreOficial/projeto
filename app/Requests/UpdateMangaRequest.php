@@ -27,4 +27,8 @@ final class UpdateMangaRequest
 
     #[IsArray]
     public ?array $categories = null;
+
+    /** @var list<array{title?: string, type?: string}>|null Alternative titles, or null to leave them unchanged */
+    #[IsArray]
+    public ?array $titles = null;
 }

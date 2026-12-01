@@ -3,6 +3,7 @@ namespace Tests\Controllers;
 
 use App\Controllers\Catalog\MangaController;
 use App\Models\Manga;
+use App\Models\MangaTitle;
 use App\Repositories\AuthorRepository;
 use App\Repositories\CategoryRepository;
 use App\Repositories\MangaRepository;
@@ -10,6 +11,7 @@ use Core\Exceptions\NotFoundException;
 use Core\Http\Request;
 use PDO;
 use PHPUnit\Framework\TestCase;
+use Tests\Support\ArraySearchEngine;
 
 final class CatalogMangaControllerTest extends TestCase
 {
@@ -41,6 +43,22 @@ final class CatalogMangaControllerTest extends TestCase
                 manga_id INTEGER NOT NULL,
                 category_id INTEGER NOT NULL,
                 PRIMARY KEY (manga_id, category_id)
+            )'
+        );
+        $this->pdo->exec(
+            'CREATE TABLE manga_titles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                type TEXT NOT NULL DEFAULT \'synonym\',
+                UNIQUE (manga_id, title)
+            )'
+        );
+        $this->pdo->exec(
+            'CREATE TABLE search_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL,
+                operation TEXT NOT NULL
             )'
         );
         $this->pdo->exec(
@@ -93,6 +111,76 @@ final class CatalogMangaControllerTest extends TestCase
         $this->assertSame('One Piece', $response->data()['items'][0]['name']);
     }
 
+    public function testIndexSearchesByAlternativeTitle(): void
+    {
+        $this->create('Shingeki no Kyojin', [], 1, [new MangaTitle('Attack on Titan')]);
+        $this->create('Naruto');
+
+        $response = $this->controller->index($this->request(['q' => 'Titan']));
+
+        $this->assertCount(1, $response->data()['items']);
+        $this->assertSame('Shingeki no Kyojin', $response->data()['items'][0]['name']);
+    }
+
+    public function testIndexSearchesThroughTheEngineWhenConfigured(): void
+    {
+        $manga = $this->create('One Piece');
+        $this->create('Naruto');
+
+        $engine = new ArraySearchEngine();
+        $engine->resultIds = [$manga->id];
+        $engine->resultTotal = 1;
+
+        $response = $this->engineController($engine)->index($this->request(['q' => 'wan pisu']));
+
+        $this->assertCount(1, $response->data()['items']);
+        $this->assertSame('One Piece', $response->data()['items'][0]['name']);
+        $this->assertSame(1, $response->data()['meta']['total']);
+    }
+
+    public function testIndexKeepsTheEngineHitOrder(): void
+    {
+        $first = $this->create('One Piece');
+        $second = $this->create('Naruto');
+        $third = $this->create('Bleach');
+
+        $engine = new ArraySearchEngine();
+        $engine->resultIds = [$third->id, $first->id, $second->id];
+        $engine->resultTotal = 3;
+
+        $response = $this->engineController($engine)->index($this->request(['q' => 'anything']));
+
+        $this->assertSame(['Bleach', 'One Piece', 'Naruto'], array_column($response->data()['items'], 'name'));
+    }
+
+    public function testIndexFallsBackToMysqlWhenTheEngineFails(): void
+    {
+        $this->create('One Piece');
+        $this->create('Naruto');
+
+        $engine = new ArraySearchEngine();
+        $engine->failSearch = true;
+
+        $response = $this->engineController($engine)->index($this->request(['q' => 'piece']));
+
+        $this->assertCount(1, $response->data()['items']);
+        $this->assertSame('One Piece', $response->data()['items'][0]['name']);
+    }
+
+    public function testShowReturnsTheAlternativeTitles(): void
+    {
+        $this->create('Shingeki no Kyojin', [], 1, [
+            new MangaTitle('Attack on Titan', MangaTitle::TYPE_ENGLISH),
+            new MangaTitle('AoT', MangaTitle::TYPE_ABBREVIATION),
+        ]);
+
+        $response = $this->controller->show('shingeki-no-kyojin');
+
+        $this->assertCount(2, $response->data()['titles']);
+        $this->assertSame('Attack on Titan', $response->data()['titles'][0]['title']);
+        $this->assertSame(MangaTitle::TYPE_ABBREVIATION, $response->data()['titles'][1]['type']);
+    }
+
     public function testIndexFiltersByCategorySlug(): void
     {
         $category = $this->categories->create('Ação');
@@ -125,6 +213,16 @@ final class CatalogMangaControllerTest extends TestCase
 
         $this->assertCount(1, $response->data()['items']);
         $this->assertSame('Naruto', $response->data()['items'][0]['name']);
+    }
+
+    public function testIndexReturnsEmptyWhenTheStatusIsUnknown(): void
+    {
+        $this->create('One Piece');
+
+        $response = $this->controller->index($this->request(['status' => 'running']));
+
+        $this->assertCount(0, $response->data()['items']);
+        $this->assertSame(0, $response->data()['meta']['total']);
     }
 
     public function testIndexPaginates(): void
@@ -194,8 +292,9 @@ final class CatalogMangaControllerTest extends TestCase
 
     /**
      * @param list<int> $categoryIds
+     * @param list<MangaTitle> $titles
      */
-    private function create(string $name, array $categoryIds = [], int $authorId = 1): Manga
+    private function create(string $name, array $categoryIds = [], int $authorId = 1, array $titles = []): Manga
     {
         return $this->mangas->create(
             $name,
@@ -203,8 +302,17 @@ final class CatalogMangaControllerTest extends TestCase
             'Synopsis of ' . $name,
             Manga::STATUS_IN_PROGRESS,
             $authorId,
-            $categoryIds
+            $categoryIds,
+            $titles
         );
+    }
+
+    /**
+     * Controller bound to the given search engine, for the search-backed cases.
+     */
+    private function engineController(ArraySearchEngine $engine): MangaController
+    {
+        return new MangaController($this->mangas, new AuthorRepository($this->pdo), $this->categories, $engine);
     }
 
     private function author(string $name): int

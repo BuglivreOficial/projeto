@@ -2,6 +2,7 @@
 namespace Tests\Repositories;
 
 use App\Models\Manga;
+use App\Models\MangaTitle;
 use App\Repositories\MangaRepository;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -33,6 +34,32 @@ final class MangaRepositoryTest extends TestCase
                 manga_id INTEGER NOT NULL,
                 category_id INTEGER NOT NULL,
                 PRIMARY KEY (manga_id, category_id)
+            )'
+        );
+        $this->pdo->exec(
+            'CREATE TABLE manga_titles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                type TEXT NOT NULL DEFAULT \'synonym\',
+                UNIQUE (manga_id, title)
+            )'
+        );
+        $this->pdo->exec(
+            'CREATE TABLE search_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL,
+                operation TEXT NOT NULL
+            )'
+        );
+        $this->pdo->exec(
+            'CREATE TABLE chapters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                manga_id INTEGER NOT NULL,
+                number TEXT NOT NULL,
+                title TEXT NULL,
+                pages_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )'
         );
 
@@ -164,12 +191,66 @@ final class MangaRepositoryTest extends TestCase
 
     public function testDeleteRemovesTheMangaAndItsCategoryLinks(): void
     {
-        $manga = $this->create('One Piece', [1, 2]);
+        $manga = $this->create('One Piece', [1, 2], 1, [new MangaTitle('OP')]);
 
         $this->repository->delete($manga->id);
 
         $this->assertNull($this->repository->findById($manga->id));
         $this->assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM manga_categories')->fetchColumn());
+        $this->assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM manga_titles')->fetchColumn());
+    }
+
+    public function testCreateStoresAlternativeTitles(): void
+    {
+        $manga = $this->create('Shingeki no Kyojin', [], 1, [
+            new MangaTitle('Attack on Titan', MangaTitle::TYPE_ENGLISH),
+            new MangaTitle('AoT', MangaTitle::TYPE_ABBREVIATION),
+        ]);
+
+        $this->assertCount(2, $manga->titles);
+        $this->assertSame('Attack on Titan', $manga->titles[0]->title);
+        $this->assertSame(MangaTitle::TYPE_ABBREVIATION, $manga->titles[1]->type);
+        $this->assertCount(2, $this->repository->findById($manga->id)->titles);
+    }
+
+    public function testPaginateFindsAMangaByItsAlternativeTitle(): void
+    {
+        $this->create('Shingeki no Kyojin', [], 1, [new MangaTitle('Attack on Titan')]);
+        $this->create('Naruto');
+
+        $result = $this->repository->paginate($this->filters(['search' => 'Attack on Titan']), 1, 20);
+
+        $this->assertSame(1, $result['total']);
+        $this->assertSame('Shingeki no Kyojin', $result['items'][0]->name);
+    }
+
+    public function testUpdateReplacesTitlesWhenTheListIsProvided(): void
+    {
+        $manga = $this->create('One Piece', [], 1, [new MangaTitle('OP')]);
+
+        $updated = $this->repository->update(
+            $manga->id,
+            'One Piece',
+            '/c.png',
+            'S',
+            Manga::STATUS_IN_PROGRESS,
+            1,
+            null,
+            [new MangaTitle('Wan Pisu', MangaTitle::TYPE_ROMAJI)]
+        );
+
+        $this->assertCount(1, $updated->titles);
+        $this->assertSame('Wan Pisu', $updated->titles[0]->title);
+    }
+
+    public function testUpdateKeepsTitlesWhenTheListIsNotProvided(): void
+    {
+        $manga = $this->create('One Piece', [], 1, [new MangaTitle('OP')]);
+
+        $updated = $this->repository->update($manga->id, 'One Piece', '/c.png', 'S', Manga::STATUS_IN_PROGRESS, 1);
+
+        $this->assertCount(1, $updated->titles);
+        $this->assertSame('OP', $updated->titles[0]->title);
     }
 
     public function testPaginateReturnsActiveMangasWithTheTotal(): void
@@ -274,6 +355,47 @@ final class MangaRepositoryTest extends TestCase
         $this->assertSame([1, 2], $found->categoryIds);
     }
 
+    public function testRecentListsMangasWithTheNewestChapterFirst(): void
+    {
+        $onePiece = $this->create('One Piece');
+        $naruto = $this->create('Naruto');
+        $this->create('Bleach'); // No chapters: kept out of the recent feed.
+
+        $this->addChapter($onePiece->id, '1', '2026-01-01 10:00:00');
+        $this->addChapter($naruto->id, '1', '2026-02-01 10:00:00');
+
+        $result = $this->repository->recent(1, 20);
+
+        $this->assertSame(2, $result['total']);
+        $this->assertSame('Naruto', $result['items'][0]->name);
+        $this->assertSame('One Piece', $result['items'][1]->name);
+    }
+
+    public function testRecentUsesTheLatestChapterOfEachManga(): void
+    {
+        $onePiece = $this->create('One Piece');
+        $naruto = $this->create('Naruto');
+
+        $this->addChapter($onePiece->id, '1', '2026-01-01 10:00:00');
+        $this->addChapter($naruto->id, '1', '2026-02-01 10:00:00');
+        $this->addChapter($onePiece->id, '2', '2026-03-01 10:00:00');
+
+        $result = $this->repository->recent(1, 20);
+
+        $this->assertSame('One Piece', $result['items'][0]->name);
+    }
+
+    public function testRecentExcludesInactiveMangas(): void
+    {
+        $manga = $this->create('One Piece');
+        $this->addChapter($manga->id, '1', '2026-01-01 10:00:00');
+        $this->repository->deactivate($manga->id);
+
+        $result = $this->repository->recent(1, 20);
+
+        $this->assertSame(0, $result['total']);
+    }
+
     /**
      * @param array{search?: string|null, categoryId?: int|null, authorId?: int|null, status?: string|null} $overrides
      * @return array{search: string|null, categoryId: int|null, authorId: int|null, status: string|null}
@@ -287,9 +409,21 @@ final class MangaRepositoryTest extends TestCase
     }
 
     /**
-     * @param list<int> $categoryIds
+     * Insert a chapter with an explicit creation time, so the "recent" ordering can be asserted.
      */
-    private function create(string $name, array $categoryIds = [], int $authorId = 1): Manga
+    private function addChapter(int $mangaId, string $number, string $createdAt): void
+    {
+        $statement = $this->pdo->prepare(
+            'INSERT INTO chapters (manga_id, number, created_at) VALUES (:manga_id, :number, :created_at)'
+        );
+        $statement->execute(['manga_id' => $mangaId, 'number' => $number, 'created_at' => $createdAt]);
+    }
+
+    /**
+     * @param list<int> $categoryIds
+     * @param list<MangaTitle> $titles
+     */
+    private function create(string $name, array $categoryIds = [], int $authorId = 1, array $titles = []): Manga
     {
         return $this->repository->create(
             $name,
@@ -297,7 +431,8 @@ final class MangaRepositoryTest extends TestCase
             'Synopsis of ' . $name,
             Manga::STATUS_IN_PROGRESS,
             $authorId,
-            $categoryIds
+            $categoryIds,
+            $titles
         );
     }
 }

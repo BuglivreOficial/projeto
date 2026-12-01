@@ -2,6 +2,8 @@
 /.env
 /cache/
 /storage/logs/
+/storage/meilisearch/
+/tools/
 /.phpunit.cache/
 .phpunit.result.cache
 .idea/

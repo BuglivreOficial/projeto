@@ -19,6 +19,37 @@ final class AuthorRepository
     }
 
     /**
+     * List a page of authors.
+     * @param int $page 1-based page number
+     * @param int $perPage Number of authors per page
+     * @return array{items: list<Author>, total: int}
+     */
+    public function paginate(int $page, int $perPage): array
+    {
+        $total = (int) $this->pdo->query('SELECT COUNT(*) FROM authors')->fetchColumn();
+
+        $statement = $this->pdo->prepare('SELECT * FROM authors ORDER BY id LIMIT :limit OFFSET :offset');
+        $statement->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $statement->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
+        $statement->execute();
+
+        return [
+            'items' => array_map(static fn (array $row): Author => Author::fromRow($row), $statement->fetchAll()),
+            'total' => $total,
+        ];
+    }
+
+    /**
+     * @return list<Author> Active authors ordered by id
+     */
+    public function allActive(): array
+    {
+        $statement = $this->pdo->query('SELECT * FROM authors WHERE is_active = 1 ORDER BY id');
+
+        return array_map(static fn (array $row): Author => Author::fromRow($row), $statement->fetchAll());
+    }
+
+    /**
      * @param int $id Primary key
      */
     public function findById(int $id): ?Author

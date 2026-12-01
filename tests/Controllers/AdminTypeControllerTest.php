@@ -7,6 +7,7 @@ use App\Requests\CreateTypeRequest;
 use App\Requests\UpdateTypeRequest;
 use Core\Exceptions\ConflictException;
 use Core\Exceptions\NotFoundException;
+use Core\Http\Request;
 use Core\Security\AuthenticatedUser;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -38,11 +39,12 @@ final class AdminTypeControllerTest extends TestCase
     {
         $this->types->create('Mangá');
 
-        $response = $this->controller->index($this->moderator());
+        $response = $this->controller->index($this->request(), $this->moderator());
 
         $this->assertSame(200, $response->status());
-        $this->assertCount(1, $response->data());
-        $this->assertSame('manga', $response->data()[0]['slug']);
+        $items = $response->data()['items'];
+        $this->assertCount(1, $items);
+        $this->assertSame('manga', $items[0]['slug']);
     }
 
     public function testStoreCreatesTypeWithGeneratedSlug(): void
@@ -187,6 +189,11 @@ final class AdminTypeControllerTest extends TestCase
     private function moderator(int $id = 9): AuthenticatedUser
     {
         return new AuthenticatedUser($id, 'mod@example.com', 'moderador');
+    }
+
+    private function request(array $query = []): Request
+    {
+        return new Request('GET', '/admin/types', '127.0.0.1', [], [], [], $query);
     }
 
     private function admin(int $id = 8): AuthenticatedUser

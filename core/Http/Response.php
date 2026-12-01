@@ -82,6 +82,18 @@ class Response
     }
 
     /**
+     * Return a copy of the response with extra headers merged in, keeping the ones already set.
+     * @param array<string, string> $headers Headers to add
+     */
+    public function withHeaders(array $headers): self
+    {
+        $copy = clone $this;
+        $copy->headers = array_merge($copy->headers, $headers);
+
+        return $copy;
+    }
+
+    /**
      * @return mixed Payload placed under the "data" key
      */
     public function data(): mixed
@@ -91,6 +103,7 @@ class Response
 
     /**
      * Send the HTTP status, the content header and the body: the standard envelope, or the raw body when set.
+     * A 204/304 response carries no body, as required by HTTP.
      */
     public function send(): void
     {
@@ -99,6 +112,10 @@ class Response
 
         foreach ($this->headers as $name => $value) {
             header($name . ': ' . $value);
+        }
+
+        if ($this->status === 204 || $this->status === 304) {
+            return;
         }
 
         if ($this->body !== null) {

@@ -21,6 +21,9 @@ Windows + Apache + PHP 8.4 + MySQL 8.4 + Redis. Detalhes completos em [AMBIENTE.
 composer install                     # instala dependências
 composer dump-autoload               # após criar/mover classes
 php vendor/bin/phpunit --no-coverage # roda a suíte de testes
+php bin/console search:setup         # cria o índice de busca com suas configurações
+php bin/console search:reindex       # reconstrói o índice de busca a partir do MySQL
+php bin/console search:sync          # aplica as operações pendentes do outbox de busca
 ```
 
 O cache de rotas (`cache/routes.php`) é gerado automaticamente e invalidado quando os controllers mudam (assinatura por caminho + mtime). Apague o arquivo para forçar o rebuild. A pasta `cache/` é ignorada pelo Git.
@@ -38,16 +41,20 @@ O cache de rotas (`cache/routes.php`) é gerado automaticamente e invalidado qua
 | `core/Database/` | Conexão PDO (`Database::connection()`) |
 | `core/Security/` | `Jwt` (assina/valida tokens via firebase/php-jwt), `AuthMiddleware`, `AuthenticatedUser`, `TokenBlacklist` (revogação no Redis) e `TokenVersionStore`/`TokenVersionGuard` (revogação em massa por versão de token) |
 | `core/Mail/` | `Mailer` (interface) e `SmtpMailer` (PHPMailer) para e-mails transacionais |
+| `core/Search/` | `SearchEngine` (interface), `MeilisearchEngine` (backend REST via cURL) e `SearchEngineFactory` (monta o motor a partir de `config/search.php`) |
 | `core/Log/` | `LoggerInterface` (estilo PSR-3), `AbstractLogger`, `Logger`, `NullLogger` e os handlers `FileHandler`/`RedisHandler` |
 | `core/Storage/` | `FileStorage` — armazena uploads (imagens) localmente com nome aleatório e prefixo público; `CbzExtractor` — extrai de um `.cbz` (ZIP) apenas as imagens enumeradas, ordenadas pelo número |
 | `core/Exceptions/` | `HttpException` e derivadas |
-| `core/Support/` | Utilitários (`Str::slug()` — geração de slug usada por categorias, tipos e autores) |
+| `core/Support/` | Utilitários (`Str::slug()` — geração de slug usada por categorias, tipos e autores; `Pagination` — lê `page`/`per_page` da query e monta os metadados das listagens) |
 | `app/Controllers/` | Controllers da aplicação (namespace `App\Controllers\`) |
 | `app/Requests/` | DTOs de entrada com as regras de validação (namespace `App\Requests\`) |
 | `app/Models/` | Entidades (namespace `App\Models\`) |
 | `app/Repositories/` | Persistência em MySQL (namespace `App\Repositories\`) |
+| `app/Services/` | Serviços de aplicação (`EmailVerifier` — emite e envia o token de confirmação de e-mail) |
+| `app/Search/` | `MangaIndexer` — monta os documentos e sincroniza o índice de busca |
+| `bin/console` | CLI de manutenção (comandos de busca) |
 | `database/migrations/` | Schema SQL versionado |
-| `config/` | Configurações (`app`, `redis`, `database`, `mail`, `docs`, `upload`) |
+| `config/` | Configurações (`app`, `redis`, `database`, `mail`, `docs`, `upload`, `logging`, `search`) |
 | `tests/` | Testes PHPUnit (namespace `Tests\`) |
 
 ## Ciclo de uma requisição
@@ -191,13 +198,15 @@ Endpoints em `App\Controllers\Auth\AuthController`:
 
 | Rota | Descrição |
 |---|---|
-| `POST /register` | Valida o corpo, garante e-mail/username únicos, grava a senha com `password_hash()` e devolve `201` com o usuário e um token. Conflito responde `409`. O `role` **não** vem do cliente — o cadastro sempre cria usuário com papel `user`; papéis privilegiados são concedidos fora do fluxo público. |
-| `POST /login` | Recebe `identifier` (e-mail **ou** username) + `password`, busca o usuário pela coluna correspondente (`@` presente ⇒ e-mail, senão username), confere com `password_verify()` e devolve `200` com o usuário e um token. Credenciais inválidas respondem `401`. |
+| `POST /register` | Valida o corpo, garante e-mail/username únicos, grava a senha com `password_hash()` e devolve `201` com o usuário, um token de acesso e um `refresh_token`. Dispara o e-mail de confirmação (`EmailVerifier::send`). Conflito responde `409`. O `role` **não** vem do cliente — o cadastro sempre cria usuário com papel `user`; papéis privilegiados são concedidos fora do fluxo público. |
+| `POST /login` | Recebe `identifier` (e-mail **ou** username) + `password`, busca o usuário pela coluna correspondente (`@` presente ⇒ e-mail, senão username), confere com `password_verify()` e devolve `200` com o usuário, um token de acesso e um `refresh_token`. Credenciais inválidas respondem `401`. |
+| `POST /auth/refresh` | Público. Recebe `refresh_token` (`RefreshTokenRequest`), troca-o por um novo par de tokens e **rotaciona** o refresh token (o apresentado é consumido). Token desconhecido responde `401`; conta banida responde `403`. |
 | `GET /me` | Rota protegida (`#[Auth]`) que valida o token apresentado e devolve `200` com a identidade do portador (`id`, `email`, `role`). Sem token válido responde `401`. |
-| `POST /logout` | Rota protegida (`#[Auth]`) que revoga o token apresentado e responde `200`. |
+| `POST /logout` | Rota protegida (`#[Auth]`) que revoga o token apresentado e apaga os refresh tokens do usuário, respondendo `200`. |
 
 - Senhas **nunca** são armazenadas em texto puro — a coluna é `password_hash` (bcrypt) e o hash não aparece nas respostas (`User::toArray()`).
-- O token é um **JWT HS256** assinado por `Core\Security\Jwt`, com os claims `sub` (id), `email`, `role` e `ver` (versão do token), além de `iat`/`exp`.
+- O token de acesso é um **JWT HS256** assinado por `Core\Security\Jwt`, com os claims `sub` (id), `email`, `role` e `ver` (versão do token), além de `iat`/`exp`.
+- A resposta de `register`/`login`/`auth/refresh` traz `{ user, token, refresh_token }` (ver **Refresh token**).
 - Configuração via `.env`: `JWT_SECRET` (mínimo de 32 bytes para HS256) e `JWT_TTL` (segundos).
 - Persistência em `App\Repositories\UserRepository` sobre `PDO` (`Core\Database\Database::connection()`). O controller recebe as dependências por parâmetro opcional, mantendo-se instanciável sem argumentos.
 
@@ -238,7 +247,28 @@ public function index(AuthenticatedUser $user): Response
 
 ### Logout
 
-`POST /logout` exige `#[Auth]`. O `Core\Security\TokenBlacklist` grava `revoked-token:<tokenId>` no Redis com TTL até a expiração do token, e o `AuthMiddleware` rejeita tokens revogados com `401` — assim um JWT deixa de ser aceito antes do `exp` sem consultar o banco.
+`POST /logout` exige `#[Auth]`. O `Core\Security\TokenBlacklist` grava `revoked-token:<tokenId>` no Redis com TTL até a expiração do token, e o `AuthMiddleware` rejeita tokens revogados com `401` — assim um JWT deixa de ser aceito antes do `exp` sem consultar o banco. O logout também apaga todos os **refresh tokens** do usuário (`RefreshTokenRepository::deleteByUser`).
+
+### Refresh token
+
+O access token (JWT) é de vida curta; o **refresh token** é um segredo opaco de vida longa (`REFRESH_TTL`, 30 dias) usado para emitir um novo par sem exigir credenciais.
+
+- Só o `sha256` do token é persistido (`refresh_tokens`, migration `017_create_refresh_tokens_table.sql`); o valor em claro só existe na resposta.
+- `AuthController::issueRefreshToken()` gera `bin2hex(random_bytes(32))`, guarda `hash('sha256', $token)` e a expiração (gravada/lida pelo PHP, no fuso da aplicação).
+- `POST /auth/refresh` (`AuthController::refresh`) resolve o usuário pelo token, rejeita conta banida (`403`) e **rotaciona**: apaga o token apresentado (`deleteByHash`) e emite um novo par. Um refresh token é, portanto, de **uso único**.
+- `App\Repositories\RefreshTokenRepository` expõe `create()`, `userIdForValidToken()`, `deleteByHash()` e `deleteByUser()`.
+
+### Verificação de e-mail
+
+O cadastro cria a conta com `email_verified_at = NULL` e envia um token de confirmação. Endpoints em `App\Controllers\Auth\EmailVerificationController`:
+
+| Rota | Descrição |
+|---|---|
+| `POST /email/verify` | Público. Recebe `token` (`VerifyEmailRequest`), confirma o e-mail quando o token é válido e não expirado, consome os tokens do usuário e devolve o usuário atualizado. Token inválido/expirado responde `422`. Rate limit 10/60s. |
+| `POST /email/resend` | Protegido (`#[Auth]`). Reenvia o e-mail de confirmação quando a conta ainda não foi verificada; se já estiver confirmada, responde `200` sem enviar. Rate limit 3/300s. |
+
+- `App\Services\EmailVerifier` (injetado por parâmetro opcional, `fromConfig()` por padrão) emite o token (`TOKEN_TTL` de 24h), guarda apenas o `sha256` (`email_verifications`, migration `016_create_email_verifications_table.sql`) e envia o e-mail pelo `Mailer`. Ao regerar, substitui o token anterior (um ativo por usuário).
+- A coluna `email_verified_at` (migration `015_add_email_verified_at_to_users.sql`) guarda o estado; `User::isEmailVerified()` lê a propriedade `emailVerifiedAt`. `UserRepository` expõe `markEmailVerified()` e `unverifyEmail()`.
 
 ### Revogação em massa (versão de token)
 
@@ -266,6 +296,72 @@ Endpoints públicos em `App\Controllers\Auth\PasswordResetController`:
 ### Migrations
 
 Toda alteração de tabela deve virar um **novo arquivo versionado** em `database/migrations/` (prefixo numérico sequencial, ex.: `002_...sql`). Nunca edite um migration já aplicado — crie o próximo. O schema fica em `database/migrations/`; aplique os `.sql` no MySQL antes de subir a aplicação.
+
+## Perfil (autoatendimento)
+
+Endpoint protegido em `App\Controllers\Profile\ProfileController` (tag `Profile`).
+
+| Rota | Descrição |
+|---|---|
+| `PUT /me` | Protegido (`#[Auth]`). Atualização parcial do **próprio** perfil via `UpdateProfileRequest` (`name`, `username`, `email`, `current_password`, `password`): campos ausentes ficam inalterados. `new` username/e-mail já usados por outra conta respondem `409`; sem `current_password` válido ao trocar a senha responde `422`. |
+
+- O `role` **nunca** é editável aqui; papéis privilegiados só mudam pelos endpoints de administração.
+- Trocar a senha exige `current_password` conferido com `password_verify()` e, em seguida, incrementa a **versão de token** (`TokenVersionGuard::bump`), revogando qualquer sessão já autenticada.
+- Trocar o e-mail **desverifica** a conta (`UserRepository::unverifyEmail`) e dispara um novo e-mail de confirmação (`EmailVerifier::send`).
+- O controller recebe `UserRepository`, `TokenVersionGuard` e `EmailVerifier` por parâmetros opcionais, mantendo-se instanciável sem argumentos.
+
+## Biblioteca do usuário
+
+Recursos pessoais do usuário autenticado (`App\Controllers\Library\*`, tag `Library`), sempre escopados pelo portador do token.
+
+### Favoritos
+
+Endpoints em `App\Controllers\Library\FavoriteController`:
+
+| Rota | Descrição |
+|---|---|
+| `GET /favorites` | Protegido (`#[Auth]`). Lista paginada dos mangás favoritos (mais recentes primeiro), com `items`/`meta`. Apenas mangás **ativos** aparecem. |
+| `POST /favorites/{id}` | Protegido (`#[Auth]`). Marca o mangá como favorito (idempotente) e responde `201`. Mangá inexistente/inativo responde `404`. |
+| `DELETE /favorites/{id}` | Protegido (`#[Auth]`). Remove o mangá dos favoritos (idempotente) e responde `200`. |
+
+- Persistência em `App\Repositories\FavoriteRepository` (`add()`, `remove()`, `exists()`, `paginate()`), sobre `favorites` (migration `018_create_favorites_table.sql`, `UNIQUE (user_id, manga_id)`, FKs com `ON DELETE CASCADE`).
+- `paginate()` devolve os **ids** (mais recentes primeiro); o controller hidrata com `MangaRepository::findManyByIds()` e descarta os inativos.
+
+### Histórico de leitura
+
+Endpoints em `App\Controllers\Library\ReadingHistoryController` (base do "continuar lendo"):
+
+| Rota | Descrição |
+|---|---|
+| `GET /history` | Protegido (`#[Auth]`). Lista paginada do histórico (mais recente primeiro); cada item traz `manga_id`, `chapter_id`, `chapter_number`, `updated_at` e o `manga` (`name`/`slug`/`cover`). |
+| `PUT /history/{mangaId}` | Protegido (`#[Auth]`). Grava o progresso (`chapter_number` em `UpdateReadingHistoryRequest`), substituindo o anterior. Mangá inexistente/inativo ou capítulo inexistente responde `404`. |
+
+- Persistência em `App\Repositories\ReadingHistoryRepository` (`record()`, `paginate()`), sobre `reading_history` (migration `019_create_reading_history_table.sql`, `UNIQUE (user_id, manga_id)`, `chapter_id` com `ON DELETE SET NULL`).
+- Uma linha por usuário/manga, atualizada a cada leitura; o `updated_at` é gravado explicitamente pelo PHP (fuso da aplicação) para funcionar igual no MySQL e no SQLite.
+
+## Comentários
+
+Endpoints em `App\Controllers\Catalog\CommentController` (tag `Catalog`): leitura pública, escrita autenticada.
+
+| Rota | Descrição |
+|---|---|
+| `GET /mangas/{slug}/comments` | Público. Lista paginada dos comentários do mangá ativo (mais recentes primeiro), com o autor (`name`/`username`) resolvido. Mangá inexistente/inativo responde `404`. |
+| `POST /mangas/{slug}/comments` | Protegido (`#[Auth]`). Valida `CreateCommentRequest` (`body`, até `Comment::MAX_LENGTH`) e responde `201` com o comentário. Rate limit 20/60s. |
+| `DELETE /comments/{id}` | Protegido (`#[Auth]`). Remove o comentário; só o **autor** ou um `moderador`/`admin` pode (senão `403`). Comentário inexistente responde `404`. |
+
+- Persistência em `App\Repositories\CommentRepository` (`create()`, `findById()`, `paginate()`, `delete()`), sobre `comments` (migration `020_create_comments_table.sql`).
+- `Comment::toArray()` devolve `id`, `manga_id`, `user_id`, `body`, `created_at` e `author` (`name`/`username`).
+
+## Avaliações
+
+Endpoint em `App\Controllers\Catalog\RatingController` (tag `Catalog`):
+
+| Rota | Descrição |
+|---|---|
+| `POST /mangas/{slug}/rating` | Protegido (`#[Auth]`). Valida `RateMangaRequest` (`score` de 1 a 5), grava/atualiza a nota do usuário e responde com `{ score, average, count }`. Mangá inexistente/inativo responde `404`. Rate limit 20/60s. |
+
+- Uma nota por usuário/manga; reavaliar **substitui** a anterior (`ratings`, migration `021_create_ratings_table.sql`, `UNIQUE (user_id, manga_id)`).
+- Persistência em `App\Repositories\RatingRepository` (`rate()`, `summary()`, `scoreFor()`); `summary()` devolve a média arredondada a 2 casas (`null` sem avaliações) e o total.
 
 ## Administração de usuários
 
@@ -351,18 +447,20 @@ Endpoints protegidos em `App\Controllers\Admin\AdminMangaController` (tag `Admin
 | Rota | Papéis | Descrição |
 |---|---|---|
 | `GET /admin/mangas` | moderador, admin | Lista todos os mangás (ativos e inativos), cada um com `category_ids`. |
-| `POST /admin/mangas` | moderador, admin | Recebe `multipart/form-data` (`name`, `synopsis`, `status`, `author_id`, `categories[]`, `cover`), valida `CreateMangaRequest` e responde `201`. `name` já existente responde `409`. |
-| `PUT /admin/mangas/{id}` | moderador, admin | Atualização parcial via `UpdateMangaRequest`: campos ausentes ficam inalterados; a capa só é trocada quando um novo arquivo é enviado. `name` já usado por outro mangá responde `409`; mangá inexistente responde `404`. |
+| `POST /admin/mangas` | moderador, admin | Recebe `multipart/form-data` (`name`, `synopsis`, `status`, `author_id`, `categories[]`, `titles[]`, `cover`), valida `CreateMangaRequest` e responde `201`. `name` já existente responde `409`. |
+| `PUT /admin/mangas/{id}` | moderador, admin | Atualização parcial via `UpdateMangaRequest`: campos ausentes ficam inalterados; `titles` só é substituído quando enviado; a capa só é trocada quando um novo arquivo é enviado. `name` já usado por outro mangá responde `409`; mangá inexistente responde `404`. |
 | `POST /admin/mangas/{id}/activate` | moderador, admin | Marca `is_active = 1` e responde `200`. |
 | `POST /admin/mangas/{id}/deactivate` | moderador, admin | Marca `is_active = 0` e responde `200`. |
 | `DELETE /admin/mangas/{id}` | admin | Remove o mangá (com suas associações) e a capa do disco, respondendo `200`. |
 
-- Schema em `010_create_mangas_table.sql` (`name`/`slug` únicos, `cover`, `synopsis`, `status`, `author_id` com FK para `authors`, `is_active`); a relação muitos-para-muitos com as categorias vive em `manga_categories` (`011_create_manga_categories_table.sql`, FKs com `ON DELETE CASCADE`).
+- Schema em `010_create_mangas_table.sql` (`name`/`slug` únicos, `cover`, `synopsis`, `status`, `author_id` com FK para `authors`, `is_active`); a relação muitos-para-muitos com as categorias vive em `manga_categories` (`011_create_manga_categories_table.sql`, FKs com `ON DELETE CASCADE`); os **títulos alternativos** vivem em `manga_titles` (`013_create_manga_titles_table.sql`, FK para `mangas` com `ON DELETE CASCADE`, `UNIQUE (manga_id, title)`).
 - `status` é um dos valores de `App\Models\Manga::STATUSES`: **andamento**, **completo**, **hiato**, **cancelado**.
 - O `slug` é gerado pelo sistema a partir do `name` via `App\Models\Manga::slugify()` (fallback `"manga"`); a unicidade do `name` é case/acento-insensível (chave = `slug`), com `409` em `AdminMangaController::assertNameIsAvailable()`.
 - **Capa (upload real)**: o arquivo chega em `multipart/form-data` no campo `cover`. O `Request` expõe `file('cover')` (`Core\Http\UploadedFile`) e o `Core\Storage\FileStorage` confere o MIME real (`image/jpeg|png|webp|gif`, até 2 MB) e grava com **nome aleatório** em `public/uploads/covers`, devolvendo a URL pública `/uploads/covers/<nome>`. O nome/extensão enviados pelo cliente nunca são usados. Diretório e prefixo público vêm de `config/upload.php` (`UPLOAD_COVERS_DIRECTORY`).
 - `author_id` e `categories` são validados quanto à existência (`assertAuthorIsValid`/`assertCategoriesAreValid`); autor/categoria inválidos, capa ausente ou capa de tipo não suportado respondem `422` (`ValidationException`).
-- `App\Repositories\MangaRepository` expõe `all()`, `findById()`, `findBySlug()`, `findByName()`, `create()`, `update()`, `activate()`, `deactivate()` e `delete()`; `create`, `update` e `delete` rodam em **transação** (as associações de categoria são sincronizadas de forma atômica com o mangá). `update()` só substitui as categorias quando a lista é enviada (`null` mantém as atuais).
+- **Títulos alternativos**: `App\Models\MangaTitle` carrega um `title` e um `type` (`TYPE_ROMAJI`/`NATIVE`/`ENGLISH`/`SYNONYM`/`ABBREVIATION`, em `MangaTitle::TYPES`); `AdminMangaController::assertTitlesAreValid()` aceita tanto `{"title": "...", "type": "..."}` quanto uma string simples (interpretada como `synonym`), rejeita título vazio/`> 180` caracteres e tipo desconhecido com `422`. `MangaRepository::syncTitles()` substitui os títulos deduplicando pelo texto. `Manga::toArray()` devolve `titles` como lista de `{title, type}`.
+- `App\Repositories\MangaRepository` expõe `all()`, `findById()`, `findBySlug()`, `findByName()`, `findManyByIds()`, `create()`, `update()`, `activate()`, `deactivate()` e `delete()`; `create`, `update` e `delete` rodam em **transação** (as associações de categoria e os títulos são sincronizados de forma atômica com o mangá). `update()` só substitui as categorias e os títulos quando a lista é enviada (`null` mantém os atuais).
+- Toda escrita de mangá (`create`, `update`, `activate`, `deactivate`, `delete`) grava uma operação em `search_outbox` (`014_create_search_outbox_table.sql`) dentro da mesma transação; o índice de busca é atualizado depois por `php bin/console search:sync` (ver a seção **Pesquisa**).
 - O controller recebe `MangaRepository`, `AuthorRepository`, `CategoryRepository` e `FileStorage` por parâmetros opcionais, mantendo-se instanciável sem argumentos.
 
 ## Administração de capítulos
@@ -391,6 +489,7 @@ Endpoints **públicos** (sem `#[Auth]`) em `App\Controllers\Catalog\*` (tag `Cat
 | Rota | Descrição |
 |---|---|
 | `GET /mangas` | Lista os mangás ativos com busca, filtros e paginação. Devolve `items` (cada um como `Manga::toArray()`) e `meta` (`total`, `page`, `per_page`, `last_page`). |
+| `GET /mangas/recent` | Lista os mangás ativos **atualizados recentemente** (pelo capítulo mais novo), com o mesmo formato `items`/`meta`. Só entram mangás com pelo menos um capítulo. |
 | `GET /mangas/{slug}` | Detalhe de um mangá ativo pelo **slug**, com `author` e `categories` resolvidos (objetos completos). Inexistente ou inativo responde `404`. |
 | `GET /mangas/{slug}/chapters` | Lista os capítulos do mangá ativo (mesmo `Chapter::toArray()`). Mangá inexistente ou inativo responde `404`. |
 | `GET /mangas/{slug}/chapters/{number}` | Detalhe do capítulo pelo **número** dentro do mangá, com `pages` (URLs públicas das imagens, na ordem de leitura). Mangá/capítulo inexistente ou inativo responde `404`. |
@@ -400,7 +499,7 @@ Parâmetros de query de `GET /mangas` (todos opcionais):
 
 | Parâmetro | Efeito |
 |---|---|
-| `q` | Busca parcial pelo `name` (`LIKE %q%`). |
+| `q` | Busca textual. Quando um motor de busca está configurado, consulta o índice (tolerante a erros de digitação e títulos alternativos); sem motor (ou se ele falhar), cai no `LIKE %q%` do MySQL. |
 | `category` | Filtra por categoria, aceitando **id ou slug**. Valor sem correspondência devolve página vazia (não ignora o filtro). |
 | `author` | Filtra por autor, aceitando **id ou slug** (mesma regra do `category`). |
 | `status` | Filtra pelo `status` (`App\Models\Manga::STATUSES`). |
@@ -408,9 +507,38 @@ Parâmetros de query de `GET /mangas` (todos opcionais):
 | `per_page` | Itens por página (padrão `20`, teto `100`). |
 
 - `Core\Http\Request` agora expõe a query string: `Request::query(string $name, ?string $default = null): ?string` devolve o parâmetro (ou o default quando ausente/não escalar), e `Request::fromGlobals()` popula a query a partir de `$_GET`.
-- `App\Repositories\MangaRepository` ganhou `paginate(array $filters, int $page, int $perPage): array` (devolve `['items' => list<Manga>, 'total' => int]`, sempre com `is_active = 1` e filtros opcionais `search`/`categoryId`/`authorId`/`status`) e `findActiveBySlug()`; `App\Repositories\CategoryRepository` ganhou `allActive()`.
+- `App\Repositories\MangaRepository` ganhou `paginate(array $filters, int $page, int $perPage): array` (devolve `['items' => list<Manga>, 'total' => int]`, sempre com `is_active = 1` e filtros opcionais `search`/`categoryId`/`authorId`/`status`), `recent(int $page, int $perPage): array` (mesma forma, ordenado pelo `MAX(chapters.created_at)` do mangá) e `findActiveBySlug()`; `App\Repositories\CategoryRepository` ganhou `allActive()`.
+- `/mangas/recent` é servido pela rota **literal**, que o `RouteCollection` casa antes do template dinâmico `/mangas/{slug}` (match exato primeiro).
+- **`q` com motor de busca**: `Catalog\MangaController::search()` envia o termo ao `Core\Search\SearchEngine` (injetado por parâmetro opcional; padrão vem de `SearchEngineFactory::fromConfig()`), passa os filtros como expressão e hidrata a página de ids com `MangaRepository::findManyByIds()` (preserva a ordem de relevância). Sem motor configurado, com termo vazio, ou em qualquer falha do motor (o serviço é **opcional**), o método devolve `MangaRepository::paginate()` — ou seja, o catálogo nunca cai por indisponibilidade do índice. Ver a seção **Pesquisa**.
 - Os capítulos usam o `Core\Storage\CbzExtractor` (injetado no controller): o novo `pages(string $folder): list<string>` devolve as URLs públicas das páginas já gravadas, na ordem de leitura (nome = sequência zero-padded), e `[]` quando a pasta não existe.
 - Os controllers recebem os repositórios (e o extrator) por parâmetros opcionais, mantendo-se instanciáveis sem argumentos.
+
+## Pesquisa
+
+O **MySQL é a fonte da verdade**; o índice de busca é **derivado** e pode ser reconstruído a qualquer momento. A busca textual do catálogo (`q`) é resolvida por um motor externo — **Meilisearch** — que tolera erros de digitação e casa títulos alternativos, o que o `LIKE` do SQL não faz. Quando o motor não está configurado ou está indisponível, o catálogo **cai** no `LIKE` do MySQL: o motor é sempre opcional.
+
+| Peça | Papel |
+|---|---|
+| `Core\Search\SearchEngine` | Interface do motor: `setup()`, `index(array $documents)`, `delete(array $ids)`, `search(term, filters, page, perPage): ['ids' => list<int>, 'total' => int]`, `isAvailable(): bool` |
+| `Core\Search\MeilisearchEngine` | Backend Meilisearch via **cURL/REST** (sem dependência Composer extra). `setup()` cria o índice e aplica as configurações; `search()` filtra por `active = true` e devolve só os ids |
+| `Core\Search\SearchEngineFactory` | `fromConfig(): ?SearchEngine` — devolve `null` quando `driver !== 'meilisearch'` (fallback MySQL); senão monta o `MeilisearchEngine` a partir de `config/search.php` |
+| `App\Search\MangaIndexer` | Monta os documentos e sincroniza o índice: `reindex()` (reconstrói tudo a partir do MySQL), `sync()` (aplica o outbox), `document(Manga)` (formato do índice) |
+| `App\Repositories\SearchOutboxRepository` | Lado de leitura do outbox: `pending(limit)` e `purge(ids)` |
+| `bin/console` | CLI de manutenção (ver comandos em **Comandos**) |
+
+- **Documento indexado** (`MangaIndexer::document()`): `{ id, name, titles (lista de strings, os títulos alternativos), synopsis, category_ids, author_id, status, active }`. Os atributos pesquisáveis são `name`, `titles` e `synopsis`; os filtráveis, `category_ids`, `author_id`, `status` e `active`; o `id` é ordenável.
+- **Outbox (`search_outbox`, migration `014_create_search_outbox_table.sql`)**: toda escrita de mangá (`create`, `update`, `activate`, `deactivate`, `delete`) grava uma operação (`upsert`/`delete`) na mesma transação do MySQL, mantendo o admin **desacoplado** da latência do motor. O índice é acertado depois por `php bin/console search:sync`, que colapsa as operações por mangá (`delete` sobrepõe `upsert`), resolve os `upsert` por `findById()` (mangá inexistente vira delete), indexa/deleta em lote e faz `purge()` das linhas aplicadas.
+- **Comandos**: `php bin/console search:setup` (cria o índice e aplica as configurações — idempotente), `php bin/console search:reindex` (reconstrói o índice inteiro a partir do MySQL e espera as tarefas pendentes) e `php bin/console search:sync` (aplica o outbox). O entry point carrega o autoload + `.env`, monta o motor pelo factory (erro se `null`) e a conexão PDO.
+- **Configuração** (`config/search.php`, variáveis do `.env`): `SEARCH_DRIVER` (`meilisearch` liga o motor; qualquer outro valor usa o `LIKE`), `MEILISEARCH_HOST` (padrão `http://127.0.0.1:7700`), `MEILISEARCH_KEY`, `SEARCH_INDEX` (padrão `mangas`), `SEARCH_TIMEOUT` (segundos) e `SEARCH_SYNONYMS` (**JSON entre aspas simples**, ex.: `SEARCH_SYNONYMS='{"aot": ["attack on titan", "shingeki no kyojin"]}'`). O phpdotenv exige as aspas simples por causa das chaves/aspas do JSON.
+- **Sinônimos e ranking**: os grupos de `SEARCH_SYNONYMS` são aplicados como `synonyms` no `setup()` — não exigem reindexação e fazem, por exemplo, `aot` casar com `attack on titan`. O ranking de relevância é o padrão do Meilisearch sobre `name`/`titles`/`synopsis`, e a ordem devolvida pelo motor é preservada na resposta via `MangaRepository::findManyByIds()`.
+- **Instalação do Meilisearch** (Windows): o binário fica em `tools/meilisearch/meilisearch.exe` (pasta `tools/` ignorada pelo Git) e os dados em `storage/meilisearch/data` (também ignorada). Suba com:
+
+  ```powershell
+  .\tools\meilisearch\meilisearch.exe --db-path .\storage\meilisearch\data --http-addr 127.0.0.1:7700 --master-key <MEILISEARCH_KEY> --no-analytics
+  ```
+
+  Depois rode `php bin/console search:setup` e `php bin/console search:reindex` para criar e popular o índice.
+- **Testes**: `tests\Support\ArraySearchEngine` é uma implementação in-memory do `SearchEngine` (com `$failSearch` para simular indisponibilidade), usada por `tests\Search\*` e por `tests\Controllers\CatalogMangaControllerTest`.
 
 ## Logging
 
@@ -438,6 +566,7 @@ Logs estruturados em **JSON**, um registro por linha, gravados em arquivos **di�
 - PHPUnit 13; testes em `tests/`, namespaces sob `Tests\` (ex.: `Tests\Http\RouteTest`).
 - Rode com `php vendor/bin/phpunit` (ou `--no-coverage`).
 - Ao adicionar recurso em `core/`, adicione o teste correspondente em `tests/`.
+- `tests\Support\` traz dublês usados pelos testes: `ArraySearchEngine` (busca in-memory, com `$failSearch` para simular indisponibilidade), `ArrayMailer` (captura os e-mails enviados no array `sent`) e `FakeRedis` (Redis in-memory para `TokenBlacklist`/`TokenVersionGuard`). Os repositórios são testados sobre **SQLite in-memory**, com o schema criado no `setUp()`.
 
 ## Restrições e armadilhas
 

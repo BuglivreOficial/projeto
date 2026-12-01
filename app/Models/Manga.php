@@ -28,6 +28,7 @@ final class Manga
      * @param int $authorId Author the manga belongs to
      * @param bool $active Whether the manga is currently enabled
      * @param list<int> $categoryIds Categories the manga is associated with
+     * @param list<MangaTitle> $titles Alternative titles used to broaden the search
      */
     public function __construct(
         public readonly int $id,
@@ -38,15 +39,17 @@ final class Manga
         public readonly string $status,
         public readonly int $authorId,
         public readonly bool $active = true,
-        public readonly array $categoryIds = []
+        public readonly array $categoryIds = [],
+        public readonly array $titles = []
     ) {}
 
     /**
      * Build a manga from a row of the mangas table.
      * @param array $row Row of the mangas table
      * @param list<int> $categoryIds Associated category ids
+     * @param list<MangaTitle> $titles Alternative titles
      */
-    public static function fromRow(array $row, array $categoryIds = []): self
+    public static function fromRow(array $row, array $categoryIds = [], array $titles = []): self
     {
         return new self(
             (int) $row['id'],
@@ -57,7 +60,8 @@ final class Manga
             (string) $row['status'],
             (int) $row['author_id'],
             (bool) $row['is_active'],
-            array_values(array_map('intval', $categoryIds))
+            array_values(array_map('intval', $categoryIds)),
+            array_values($titles)
         );
     }
 
@@ -93,6 +97,7 @@ final class Manga
             'author_id' => $this->authorId,
             'active' => $this->active,
             'category_ids' => $this->categoryIds,
+            'titles' => array_map(static fn (MangaTitle $title): array => $title->toArray(), $this->titles),
         ];
     }
 }

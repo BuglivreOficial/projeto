@@ -7,18 +7,22 @@ use App\Repositories\AuthorRepository;
 use App\Requests\CreateAuthorRequest;
 use App\Requests\UpdateAuthorRequest;
 use Core\Attributes\Auth;
+use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
 use Core\Attributes\Validate;
 use Core\Database\Database;
 use Core\Exceptions\ConflictException;
 use Core\Exceptions\NotFoundException;
+use Core\Http\Request;
 use Core\Http\Response;
 use Core\Security\AuthenticatedUser;
+use Core\Support\Pagination;
 
 /**
  * Manga author administration. Moderators may list, create, update, activate and
  * deactivate authors; only admins may delete them.
  */
+#[RateLimit(maxAttempts: 120, window: 60)]
 final class AdminAuthorController
 {
     /** Roles allowed to manage authors: moderators and admins. */
@@ -36,9 +40,18 @@ final class AdminAuthorController
 
     #[Router('/admin/authors', methods: ['GET'])]
     #[Auth(roles: self::MANAGERS)]
-    public function index(AuthenticatedUser $user): Response
+    public function index(Request $request, AuthenticatedUser $user): Response
     {
-        return Response::json(array_map(static fn (Author $model): array => $model->toArray(), $this->authors->all()));
+        $page = Pagination::page($request);
+        $perPage = Pagination::perPage($request);
+        $result = $this->authors->paginate($page, $perPage);
+
+        return Response::json(Pagination::wrap(
+            array_map(static fn (Author $model): array => $model->toArray(), $result['items']),
+            $result['total'],
+            $page,
+            $perPage
+        ));
     }
 
     #[Router('/admin/authors', methods: ['POST'])]

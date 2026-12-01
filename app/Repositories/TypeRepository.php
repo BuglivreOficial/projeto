@@ -19,6 +19,37 @@ final class TypeRepository
     }
 
     /**
+     * List a page of types.
+     * @param int $page 1-based page number
+     * @param int $perPage Number of types per page
+     * @return array{items: list<Type>, total: int}
+     */
+    public function paginate(int $page, int $perPage): array
+    {
+        $total = (int) $this->pdo->query('SELECT COUNT(*) FROM types')->fetchColumn();
+
+        $statement = $this->pdo->prepare('SELECT * FROM types ORDER BY id LIMIT :limit OFFSET :offset');
+        $statement->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $statement->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
+        $statement->execute();
+
+        return [
+            'items' => array_map(static fn (array $row): Type => Type::fromRow($row), $statement->fetchAll()),
+            'total' => $total,
+        ];
+    }
+
+    /**
+     * @return list<Type> Active types ordered by id
+     */
+    public function allActive(): array
+    {
+        $statement = $this->pdo->query('SELECT * FROM types WHERE is_active = 1 ORDER BY id');
+
+        return array_map(static fn (array $row): Type => Type::fromRow($row), $statement->fetchAll());
+    }
+
+    /**
      * @param int $id Primary key
      */
     public function findById(int $id): ?Type

@@ -9,6 +9,7 @@ use App\Repositories\MangaRepository;
 use App\Requests\CreateChapterRequest;
 use App\Requests\UpdateChapterRequest;
 use Core\Attributes\Auth;
+use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
 use Core\Attributes\Validate;
 use Core\Database\Database;
@@ -26,6 +27,7 @@ use RuntimeException;
  * Chapter administration. Moderators may list, publish and update chapters; only admins may delete them.
  * Publishing takes a .cbz archive and keeps only the images whose name carries a number, ordered by it.
  */
+#[RateLimit(maxAttempts: 120, window: 60)]
 final class AdminChapterController
 {
     /** Roles allowed to manage chapters: moderators and admins. */
