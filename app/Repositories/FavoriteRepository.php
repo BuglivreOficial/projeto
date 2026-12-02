@@ -14,13 +14,22 @@ final class FavoriteRepository
      */
     public function add(int $userId, int $mangaId): void
     {
+        // Native prepared statements reject a named placeholder used twice, so the
+        // outer insert and the guard subquery use distinct names for the same values.
         $statement = $this->pdo->prepare(
             'INSERT INTO favorites (user_id, manga_id)
-             SELECT :user_id, :manga_id
-             WHERE NOT EXISTS (SELECT 1 FROM favorites WHERE user_id = :user_id AND manga_id = :manga_id)'
+             SELECT :new_user_id, :new_manga_id
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM favorites WHERE user_id = :existing_user_id AND manga_id = :existing_manga_id
+             )'
         );
 
-        $statement->execute(['user_id' => $userId, 'manga_id' => $mangaId]);
+        $statement->execute([
+            'new_user_id' => $userId,
+            'new_manga_id' => $mangaId,
+            'existing_user_id' => $userId,
+            'existing_manga_id' => $mangaId,
+        ]);
     }
 
     /**

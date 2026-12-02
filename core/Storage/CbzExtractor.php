@@ -28,6 +28,16 @@ final class CbzExtractor
     public function __construct(private string $directory, private string $publicPrefix = '') {}
 
     /**
+     * Build the page extractor from config/upload.php.
+     */
+    public static function fromConfig(): self
+    {
+        $config = require dirname(__DIR__, 2) . '/config/upload.php';
+
+        return new self($config['chapters_directory'], $config['chapters_url']);
+    }
+
+    /**
      * Extract the numbered pages of an archive into $directory/$folder.
      * @param string $archive Absolute path of the .cbz file
      * @param string $folder Sub directory the pages are stored in, usually the chapter id

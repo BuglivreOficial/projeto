@@ -61,9 +61,9 @@ final class AdminMangaController
         $this->mangas = $mangas ?? new MangaRepository(Database::connection());
         $this->authors = $authors ?? new AuthorRepository(Database::connection());
         $this->categories = $categories ?? new CategoryRepository(Database::connection());
-        $this->covers = $covers ?? self::coverStorage();
+        $this->covers = $covers ?? FileStorage::fromConfig();
         $this->chapters = $chapters ?? new ChapterRepository(Database::connection());
-        $this->pages = $pages ?? self::pageExtractor();
+        $this->pages = $pages ?? CbzExtractor::fromConfig();
     }
 
     #[Router('/admin/mangas', methods: ['GET'])]
@@ -302,25 +302,5 @@ final class AdminMangaController
         }
 
         return $file;
-    }
-
-    /**
-     * Build the cover storage from the upload configuration.
-     */
-    private static function coverStorage(): FileStorage
-    {
-        $config = require dirname(__DIR__, 3) . '/config/upload.php';
-
-        return new FileStorage($config['covers_directory'], $config['covers_url']);
-    }
-
-    /**
-     * Build the page extractor from the upload configuration, used to drop the chapter pages on delete.
-     */
-    private static function pageExtractor(): CbzExtractor
-    {
-        $config = require dirname(__DIR__, 3) . '/config/upload.php';
-
-        return new CbzExtractor($config['chapters_directory'], $config['chapters_url']);
     }
 }

@@ -24,6 +24,16 @@ final class FileStorage
     public function __construct(private string $directory, private string $publicPrefix = '') {}
 
     /**
+     * Build the cover storage from config/upload.php.
+     */
+    public static function fromConfig(): self
+    {
+        $config = require dirname(__DIR__, 2) . '/config/upload.php';
+
+        return new self($config['covers_directory'], $config['covers_url']);
+    }
+
+    /**
      * Whether the storage can persist the given MIME type.
      * @param string $mimeType MIME type detected from the file content
      */

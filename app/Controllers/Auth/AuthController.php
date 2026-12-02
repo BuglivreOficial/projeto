@@ -21,7 +21,7 @@ use Core\Security\AuthenticatedUser;
 use Core\Security\Jwt;
 use Core\Security\TokenBlacklist;
 
-class AuthController {
+final class AuthController {
     /** Role assigned to every self-registered user; privileged roles are granted out of band. */
     private const DEFAULT_ROLE = 'user';
 

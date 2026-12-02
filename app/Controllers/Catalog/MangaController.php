@@ -14,6 +14,7 @@ use Core\Http\Request;
 use Core\Http\Response;
 use Core\Search\SearchEngine;
 use Core\Search\SearchEngineFactory;
+use Core\Support\Pagination;
 use Throwable;
 
 /**
@@ -21,12 +22,6 @@ use Throwable;
  */
 final class MangaController
 {
-    /** Page size used when the client does not ask for one. */
-    private const DEFAULT_PER_PAGE = 20;
-
-    /** Upper bound for the page size, so a single request stays cheap. */
-    private const MAX_PER_PAGE = 100;
-
     /** Status value used when the client sends an unknown one, so the page comes back empty. */
     private const UNKNOWN_STATUS = '__none__';
 
@@ -55,39 +50,32 @@ final class MangaController
     #[RateLimit(maxAttempts: 60, window: 60)]
     public function index(Request $request): Response
     {
-        $page = max(1, (int) ($request->query('page') ?? '1'));
-        $perPage = $this->perPage($request);
-
+        $page = Pagination::page($request);
+        $perPage = Pagination::perPage($request);
         $result = $this->search($this->filters($request), $page, $perPage);
 
-        return Response::json([
-            'items' => array_map(static fn (Manga $manga): array => $manga->toArray(), $result['items']),
-            'meta' => [
-                'total' => $result['total'],
-                'page' => $page,
-                'per_page' => $perPage,
-                'last_page' => max(1, (int) ceil($result['total'] / $perPage)),
-            ],
-        ]);
+        return Response::json(Pagination::wrap(
+            array_map(static fn (Manga $manga): array => $manga->toArray(), $result['items']),
+            $result['total'],
+            $page,
+            $perPage
+        ));
     }
 
     #[Router('/mangas/recent', methods: ['GET'])]
     #[RateLimit(maxAttempts: 60, window: 60)]
     public function recent(Request $request): Response
     {
-        $page = max(1, (int) ($request->query('page') ?? '1'));
-        $perPage = $this->perPage($request);
+        $page = Pagination::page($request);
+        $perPage = Pagination::perPage($request);
         $result = $this->mangas->recent($page, $perPage);
 
-        return Response::json([
-            'items' => array_map(static fn (Manga $manga): array => $manga->toArray(), $result['items']),
-            'meta' => [
-                'total' => $result['total'],
-                'page' => $page,
-                'per_page' => $perPage,
-                'last_page' => max(1, (int) ceil($result['total'] / $perPage)),
-            ],
-        ]);
+        return Response::json(Pagination::wrap(
+            array_map(static fn (Manga $manga): array => $manga->toArray(), $result['items']),
+            $result['total'],
+            $page,
+            $perPage
+        ));
     }
 
     #[Router('/mangas/{slug}', methods: ['GET'])]
@@ -188,16 +176,6 @@ final class MangaController
             : $this->authors->findBySlug($value);
 
         return $author?->id ?? 0;
-    }
-
-    /**
-     * Page size asked by the client, clamped to a sane range.
-     */
-    private function perPage(Request $request): int
-    {
-        $requested = (int) ($request->query('per_page') ?? (string) self::DEFAULT_PER_PAGE);
-
-        return $requested < 1 ? self::DEFAULT_PER_PAGE : min($requested, self::MAX_PER_PAGE);
     }
 
     /**

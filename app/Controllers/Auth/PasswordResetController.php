@@ -15,7 +15,7 @@ use Core\Mail\Mailer;
 use Core\Mail\SmtpMailer;
 use Core\Security\TokenVersionGuard;
 
-class PasswordResetController {
+final class PasswordResetController {
     /** Lifetime of a reset token, in seconds. */
     private const TOKEN_TTL = 3600;
 

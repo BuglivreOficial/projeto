@@ -32,7 +32,7 @@ final class ChapterController
     ) {
         $this->mangas = $mangas ?? new MangaRepository(Database::connection());
         $this->chapters = $chapters ?? new ChapterRepository(Database::connection());
-        $this->pages = $pages ?? self::pageExtractor();
+        $this->pages = $pages ?? CbzExtractor::fromConfig();
     }
 
     #[Router('/mangas/{slug}/chapters', methods: ['GET'])]
@@ -76,15 +76,5 @@ final class ChapterController
         }
 
         return $manga;
-    }
-
-    /**
-     * Build the page reader from the upload configuration.
-     */
-    private static function pageExtractor(): CbzExtractor
-    {
-        $config = require dirname(__DIR__, 3) . '/config/upload.php';
-
-        return new CbzExtractor($config['chapters_directory'], $config['chapters_url']);
     }
 }
