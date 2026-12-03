@@ -18,6 +18,7 @@ final class Request
      * @param array $headers Request headers, indexed by name
      * @param array $files Uploaded files indexed by field name
      * @param array $query Query string parameters
+     * @param string $rawBody Request body exactly as it was received, before parsing (used to verify webhook signatures)
      */
     public function __construct(
         string $method,
@@ -26,7 +27,8 @@ final class Request
         private array $input = [],
         array $headers = [],
         private array $files = [],
-        private array $query = []
+        private array $query = [],
+        private string $rawBody = ''
     ) {
         $this->method = strtoupper($method);
         $this->path = '/' . trim($path, '/');
@@ -40,6 +42,14 @@ final class Request
     public function input(): array
     {
         return $this->input;
+    }
+
+    /**
+     * @return string Request body exactly as it was received, before any parsing
+     */
+    public function rawBody(): string
+    {
+        return $this->rawBody;
     }
 
     /**
@@ -85,14 +95,19 @@ final class Request
      */
     public static function fromGlobals(): self
     {
+        // The body is read once: it feeds both the parsed input and the raw payload kept for
+        // signature checks (reading php://input twice is not reliable).
+        $body = (string) file_get_contents('php://input');
+
         return new self(
             $_SERVER['REQUEST_METHOD'] ?? 'GET',
             (string) (parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/'),
             $_SERVER['REMOTE_ADDR'] ?? 'unknown',
-            self::parseInput($_SERVER['CONTENT_TYPE'] ?? '', (string) file_get_contents('php://input'), $_POST),
+            self::parseInput($_SERVER['CONTENT_TYPE'] ?? '', $body, $_POST),
             self::collectHeaders(),
             self::collectFiles($_FILES),
-            $_GET
+            $_GET,
+            $body
         );
     }
 

@@ -1,4 +1,6 @@
 /vendor/
+/android/dashboard/
+/android/app/
 /.env
 /cache/
 /storage/logs/

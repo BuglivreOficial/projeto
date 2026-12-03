@@ -310,6 +310,25 @@ Endpoint protegido em `App\Controllers\Profile\ProfileController` (tag `Profile`
 - Trocar o e-mail **desverifica** a conta (`UserRepository::unverifyEmail`) e dispara um novo e-mail de confirmação (`EmailVerifier::send`).
 - O controller recebe `UserRepository`, `TokenVersionGuard` e `EmailVerifier` por parâmetros opcionais, mantendo-se instanciável sem argumentos.
 
+## Assinatura VIP (PIX)
+
+Endpoints em `App\Controllers\Billing\*` (tag `Billing`). A assinatura custa **R$ 2,99** (configurável) e é paga via **PIX avulso**: cada pagamento confirmado libera o **VIP por 30 dias**. A renovação é **manual** — não há cobrança recorrente nem Pix Automático.
+
+| Rota | Descrição |
+|---|---|
+| `GET /vip` | Protegido (`#[Auth]`). Devolve a situação do portador: `is_vip`, `vip_expires_at`, `price` (`amount`/`currency`), `duration_days` e `available` (se o checkout está habilitado). |
+| `POST /vip/checkout` | Protegido (`#[Auth]`). Cria a cobrança PIX no provedor, persiste a assinatura `pending` e responde `201` com o `qr_code`, `qr_code_png`, `qr_code_svg` e `qr_expires_at`. Rate limit 10/60s. |
+| `GET /vip/subscriptions/{id}` | Protegido (`#[Auth]`). Devolve o **próprio** checkout (status e QR). Checkout inexistente ou de outro usuário responde `404`. |
+| `POST /webhooks/stripe` | **Público**. Webhook do provedor: verifica a assinatura HMAC (`Stripe-Signature`), aplica `payment_intent.succeeded` e responde `200`. Assinatura inválida responde `400`. |
+
+- **Configuração** (`config/billing.php`, variáveis do `.env`): `BILLING_DRIVER` (`stripe` liga o gateway; qualquer outro valor deixa o checkout indisponível), `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `VIP_PRICE_CENTS` (padrão `299` = R$ 2,99), `VIP_CURRENCY` (padrão `brl` — o PIX só aceita BRL) e `VIP_DURATION_DAYS` (padrão `30`). O preço/duração vivem nesse arquivo (fonte única).
+- **Camada de billing** (`core/Billing/`): a interface `BillingGateway` (`createPixPayment()`, `isAvailable()`) tem a implementação `StripeGateway`, que usa o SDK oficial (`stripe/stripe-php`) para criar um `PaymentIntent` com `payment_method_types: ['pix']` e `confirm: true` e lê o QR de `next_action.pix_display_qr_code`; o DTO `PixPayment` carrega `id`, `status`, `qrCode`/`qrCodePng`/`qrCodeSvg`, `expiresAt` e `instructionsUrl`. `BillingGatewayFactory::fromConfig()` devolve `null` quando `driver !== 'stripe'` ou sem `STRIPE_SECRET_KEY` — nesse caso só o checkout fica indisponível (`503`), o resto da API segue funcionando.
+- **Persistência**: `App\Models\VipSubscription` + `App\Repositories\VipSubscriptionRepository` sobre `vip_subscriptions` (migration `022_create_vip_subscriptions_table.sql`; `provider_id` é único e `user_id` tem FK com `ON DELETE CASCADE`). `claimPaid()` faz um `UPDATE ... WHERE status = 'pending'` e devolve `rowCount() > 0`, garantindo que um webhook duplicado aplique o pagamento **uma única vez**.
+- **Serviço**: `App\Services\VipManager` (`startCheckout()` cria a cobrança e a assinatura `pending`; `confirmPayment()` resolve pelo `provider_id`, ignora o desconhecido/já pago e **estende** a janela ativa; `status()` e `subscriptionFor()`). Recebe `VipSubscriptionRepository`, `UserRepository`, `?BillingGateway` e a config por parâmetros opcionais (`fromConfig()` por padrão).
+- **Estado do usuário**: a janela VIP vive em `users.vip_expires_at` (migration `023_add_vip_expires_at_to_users.sql`); `User::isVip()` compara com o horário atual e `UserRepository::setVipExpiry()` grava o novo vencimento. `User::toArray()` passou a expor `vip_expires_at` e `is_vip`.
+- **Webhook**: `Core\Http\Request::rawBody()` devolve o corpo cru da requisição (lido uma única vez em `fromGlobals()`), necessário para validar o HMAC em `StripeWebhookController` (`Stripe\Webhook::constructEvent`). O controller só age em `payment_intent.succeeded`; qualquer outro evento é apenas reconhecido com `200`.
+- **Dependência**: `stripe/stripe-php` (`composer.json`). Testes em `tests\Services\VipManagerTest`, `tests\Controllers\VipControllerTest` e `tests\Controllers\StripeWebhookControllerTest`, com o dublê `tests\Support\ArrayBillingGateway`.
+
 ## Biblioteca do usuário
 
 Recursos pessoais do usuário autenticado (`App\Controllers\Library\*`, tag `Library`), sempre escopados pelo portador do token.

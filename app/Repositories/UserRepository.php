@@ -181,6 +181,23 @@ final class UserRepository implements TokenVersionStore
     }
 
     /**
+     * Store the end of the VIP window of a user and return the stored record.
+     * @param int $id Primary key
+     * @param string $expiresAt End of the paid VIP window, written by the application timezone
+     */
+    public function setVipExpiry(int $id, string $expiresAt): User
+    {
+        $statement = $this->pdo->prepare('UPDATE users SET vip_expires_at = :vip_expires_at WHERE id = :id');
+
+        $statement->execute([
+            'vip_expires_at' => $expiresAt,
+            'id' => $id,
+        ]);
+
+        return $this->findById($id);
+    }
+
+    /**
      * Mark a user as banned and return the stored record.
      * @param int $id Primary key
      * @param string $bannedAt Ban timestamp, kept away from NOW() so the application timezone is authoritative

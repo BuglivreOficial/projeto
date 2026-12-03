@@ -20,6 +20,7 @@ final class User
      * @param string|null $bannedAt Timestamp of the ban, or null when the account is active
      * @param int $tokenVersion Generation of the issued tokens; bumped to revoke every existing token
      * @param string|null $emailVerifiedAt Timestamp the email was confirmed, or null while it is unverified
+     * @param string|null $vipExpiresAt End of the paid VIP window, or null when the account has no active VIP
      */
     public function __construct(
         public readonly int $id,
@@ -30,7 +31,8 @@ final class User
         public readonly string $passwordHash,
         public readonly ?string $bannedAt = null,
         public readonly int $tokenVersion = 0,
-        public readonly ?string $emailVerifiedAt = null
+        public readonly ?string $emailVerifiedAt = null,
+        public readonly ?string $vipExpiresAt = null
     ) {}
 
     /**
@@ -48,7 +50,8 @@ final class User
             (string) $row['password_hash'],
             isset($row['banned_at']) ? (string) $row['banned_at'] : null,
             isset($row['token_version']) ? (int) $row['token_version'] : 0,
-            isset($row['email_verified_at']) ? (string) $row['email_verified_at'] : null
+            isset($row['email_verified_at']) ? (string) $row['email_verified_at'] : null,
+            isset($row['vip_expires_at']) ? (string) $row['vip_expires_at'] : null
         );
     }
 
@@ -69,6 +72,14 @@ final class User
     }
 
     /**
+     * Whether the account holds an active VIP subscription (the paid window has not ended yet).
+     */
+    public function isVip(): bool
+    {
+        return $this->vipExpiresAt !== null && strtotime($this->vipExpiresAt) > time();
+    }
+
+    /**
      * Public representation of the user, without the password hash.
      */
     public function toArray(): array
@@ -81,6 +92,8 @@ final class User
             'role' => $this->role,
             'banned_at' => $this->bannedAt,
             'email_verified_at' => $this->emailVerifiedAt,
+            'vip_expires_at' => $this->vipExpiresAt,
+            'is_vip' => $this->isVip(),
         ];
     }
 }
