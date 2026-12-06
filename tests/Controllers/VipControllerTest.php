@@ -105,7 +105,7 @@ final class VipControllerTest extends TestCase
             'CREATE TABLE vip_subscriptions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
-                provider TEXT NOT NULL DEFAULT \'stripe\',
+                provider TEXT NOT NULL DEFAULT \'mercadopago\',
                 provider_id TEXT NOT NULL UNIQUE,
                 status TEXT NOT NULL DEFAULT \'pending\',
                 amount INTEGER NOT NULL,

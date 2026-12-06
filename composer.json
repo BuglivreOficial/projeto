@@ -7,7 +7,7 @@
         "vlucas/phpdotenv": "^5.8",
         "firebase/php-jwt": "^7.2",
         "phpmailer/phpmailer": "^7.2",
-        "stripe/stripe-php": "^23.1"
+        "mercadopago/dx-php": "^3.17"
     },
     "autoload": {
         "psr-4": {

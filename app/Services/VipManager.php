@@ -94,10 +94,10 @@ final class VipManager
             $this->amount(),
             $this->currency(),
             'Assinatura VIP',
-            ['user_id' => (string) $user->id]
+            ['user_id' => (string) $user->id, 'email' => $user->email]
         );
 
-        return $this->subscriptions->create($user->id, $this->amount(), $this->currency(), 'stripe', $payment);
+        return $this->subscriptions->create($user->id, $this->amount(), $this->currency(), 'mercadopago', $payment);
     }
 
     /**

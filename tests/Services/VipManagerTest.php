@@ -58,7 +58,7 @@ final class VipManagerTest extends TestCase
     {
         $subscription = $this->manager->startCheckout($this->user());
 
-        $updated = $this->manager->confirmPayment('stripe', $subscription->providerId);
+        $updated = $this->manager->confirmPayment('mercadopago', $subscription->providerId);
 
         $this->assertNotNull($updated);
         $this->assertTrue($updated->isVip());
@@ -69,24 +69,24 @@ final class VipManagerTest extends TestCase
     {
         $subscription = $this->manager->startCheckout($this->user());
 
-        $this->assertNotNull($this->manager->confirmPayment('stripe', $subscription->providerId));
-        $this->assertNull($this->manager->confirmPayment('stripe', $subscription->providerId));
+        $this->assertNotNull($this->manager->confirmPayment('mercadopago', $subscription->providerId));
+        $this->assertNull($this->manager->confirmPayment('mercadopago', $subscription->providerId));
     }
 
     public function testConfirmPaymentExtendsAnActiveWindow(): void
     {
         $user = $this->user();
-        $buyer = $this->manager->confirmPayment('stripe', $this->manager->startCheckout($user)->providerId);
+        $buyer = $this->manager->confirmPayment('mercadopago', $this->manager->startCheckout($user)->providerId);
 
         $second = $this->manager->startCheckout($buyer);
-        $renewed = $this->manager->confirmPayment('stripe', $second->providerId);
+        $renewed = $this->manager->confirmPayment('mercadopago', $second->providerId);
 
         $this->assertGreaterThan(strtotime($buyer->vipExpiresAt), strtotime($renewed->vipExpiresAt));
     }
 
     public function testConfirmPaymentIgnoresAnUnknownCharge(): void
     {
-        $this->assertNull($this->manager->confirmPayment('stripe', 'pi_unknown'));
+        $this->assertNull($this->manager->confirmPayment('mercadopago', 'mp_unknown'));
     }
 
     public function testSubscriptionForRejectsAForeignCheckout(): void
@@ -148,7 +148,7 @@ final class VipManagerTest extends TestCase
             'CREATE TABLE vip_subscriptions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
-                provider TEXT NOT NULL DEFAULT \'stripe\',
+                provider TEXT NOT NULL DEFAULT \'mercadopago\',
                 provider_id TEXT NOT NULL UNIQUE,
                 status TEXT NOT NULL DEFAULT \'pending\',
                 amount INTEGER NOT NULL,

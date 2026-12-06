@@ -2,9 +2,9 @@
 namespace Core\Billing;
 
 /**
- * Builds the billing backend described by config/billing.php. When the driver is not "stripe" or
- * no secret key is set it returns null, which leaves the VIP checkout unavailable while the rest
- * of the API keeps working.
+ * Builds the billing backend described by config/billing.php. When the driver is not "mercadopago"
+ * or no access token is set it returns null, which leaves the VIP checkout unavailable while the
+ * rest of the API keeps working.
  */
 final class BillingGatewayFactory
 {
@@ -24,11 +24,11 @@ final class BillingGatewayFactory
     {
         $config = self::config();
 
-        if ((string) ($config['driver'] ?? 'stripe') !== 'stripe') {
+        if ((string) ($config['driver'] ?? 'mercadopago') !== 'mercadopago') {
             return null;
         }
 
-        $gateway = new StripeGateway((string) ($config['secret'] ?? ''));
+        $gateway = new MercadoPagoGateway((string) ($config['access_token'] ?? ''));
 
         return $gateway->isAvailable() ? $gateway : null;
     }
