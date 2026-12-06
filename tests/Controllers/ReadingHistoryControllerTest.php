@@ -89,14 +89,80 @@ final class ReadingHistoryControllerTest extends TestCase
         $this->assertSame($manga->id, $response->data()['items'][0]['manga_id']);
     }
 
+    public function testIndexSearchesTheHistoryByName(): void
+    {
+        $piece = $this->create('One Piece');
+        $naruto = $this->create('Naruto');
+        $this->chapters->create($piece->id, '12', null);
+        $this->chapters->create($naruto->id, '1', null);
+        $this->controller->update($this->user(), $this->request('12'), (string) $piece->id);
+        $this->controller->update($this->user(), $this->request('1'), (string) $naruto->id);
+
+        $response = $this->controller->index($this->http(['q' => 'piece']), $this->user());
+
+        $this->assertCount(1, $response->data()['items']);
+        $this->assertSame('One Piece', $response->data()['items'][0]['manga']['name']);
+    }
+
+    public function testDestroyAllClearsTheWholeHistory(): void
+    {
+        $manga = $this->create('One Piece');
+        $this->chapters->create($manga->id, '12', null);
+        $this->controller->update($this->user(), $this->request('12'), (string) $manga->id);
+
+        $response = $this->controller->destroyAll($this->user());
+
+        $this->assertSame(200, $response->status());
+        $this->assertSame(0, $this->controller->index($this->http(), $this->user())->data()['meta']['total']);
+    }
+
+    public function testDestroyRemovesASingleMangaFromTheHistory(): void
+    {
+        $manga = $this->create('One Piece');
+        $this->chapters->create($manga->id, '12', null);
+        $this->controller->update($this->user(), $this->request('12'), (string) $manga->id);
+
+        $response = $this->controller->destroy($this->user(), (string) $manga->id);
+
+        $this->assertSame(200, $response->status());
+        $this->assertSame(0, $this->controller->index($this->http(), $this->user())->data()['meta']['total']);
+    }
+
+    public function testProgressReturnsTheReadingProgressOfAManga(): void
+    {
+        $manga = $this->create('One Piece');
+        $chapter = $this->chapters->create($manga->id, '12', null);
+        $this->controller->update($this->user(), $this->request('12'), (string) $manga->id);
+
+        $response = $this->controller->progress($this->user(), $manga->slug);
+
+        $this->assertSame(200, $response->status());
+        $this->assertTrue($response->data()['exists']);
+        $this->assertSame($chapter->id, $response->data()['chapter_id']);
+        $this->assertSame('12', $response->data()['chapter_number']);
+    }
+
+    public function testProgressReportsNoProgressForAnUnreadManga(): void
+    {
+        $manga = $this->create('One Piece');
+
+        $response = $this->controller->progress($this->user(), $manga->slug);
+
+        $this->assertFalse($response->data()['exists']);
+        $this->assertNull($response->data()['chapter_number']);
+    }
+
     private function user(): AuthenticatedUser
     {
         return new AuthenticatedUser(1, 'ana@example.com', 'user');
     }
 
-    private function http(): Request
+    /**
+     * @param array<string, string> $query Query string parameters
+     */
+    private function http(array $query = []): Request
     {
-        return new Request('GET', '/history', '127.0.0.1');
+        return new Request('GET', '/history', '127.0.0.1', [], [], [], $query);
     }
 
     private function request(string $number): UpdateReadingHistoryRequest

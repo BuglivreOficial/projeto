@@ -72,4 +72,16 @@ final class RatingRepository
 
         return $row === false ? null : (int) $row['score'];
     }
+
+    /**
+     * Count how many mangas a user has rated.
+     * @param int $userId Account
+     */
+    public function countByUser(int $userId): int
+    {
+        $statement = $this->pdo->prepare('SELECT COUNT(*) FROM ratings WHERE user_id = :user_id');
+        $statement->execute(['user_id' => $userId]);
+
+        return (int) $statement->fetchColumn();
+    }
 }

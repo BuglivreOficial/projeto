@@ -84,6 +84,18 @@ final class CommentRepository
     }
 
     /**
+     * Count how many comments a user has published.
+     * @param int $userId Author
+     */
+    public function countByUser(int $userId): int
+    {
+        $statement = $this->pdo->prepare('SELECT COUNT(*) FROM comments WHERE user_id = :user_id');
+        $statement->execute(['user_id' => $userId]);
+
+        return (int) $statement->fetchColumn();
+    }
+
+    /**
      * @param array|false $row Fetched row
      */
     private function first(array|false $row): ?Comment

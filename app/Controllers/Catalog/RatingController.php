@@ -50,6 +50,23 @@ final class RatingController
     }
 
     /**
+     * The score of the authenticated user on a manga and the aggregate of all ratings.
+     */
+    #[Router('/mangas/{slug}/rating', methods: ['GET'])]
+    #[Auth]
+    public function show(AuthenticatedUser $user, string $slug): Response
+    {
+        $manga = $this->manga($slug);
+        $summary = $this->ratings->summary($manga->id);
+
+        return Response::json([
+            'score' => $this->ratings->scoreFor($user->id, $manga->id),
+            'average' => $summary['average'],
+            'count' => $summary['count'],
+        ]);
+    }
+
+    /**
      * Resolve the addressed active manga or fail with 404.
      */
     private function manga(string $slug): Manga

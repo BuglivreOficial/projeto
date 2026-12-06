@@ -36,7 +36,10 @@ final class FavoriteController
     {
         $page = Pagination::page($request);
         $perPage = Pagination::perPage($request);
-        $result = $this->favorites->paginate($user->id, $page, $perPage);
+        $result = $this->favorites->paginate($user->id, [
+            'search' => $request->query('q'),
+            'sort' => $request->query('sort'),
+        ], $page, $perPage);
 
         // Only active mangas are exposed; a disabled one silently drops out of the page.
         $mangas = array_values(array_filter(

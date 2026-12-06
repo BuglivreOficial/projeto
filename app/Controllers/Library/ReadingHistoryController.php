@@ -44,9 +44,52 @@ final class ReadingHistoryController
     {
         $page = Pagination::page($request);
         $perPage = Pagination::perPage($request);
-        $result = $this->history->paginate($user->id, $page, $perPage);
+        $result = $this->history->paginate($user->id, ['search' => $request->query('q')], $page, $perPage);
 
         return Response::json(Pagination::wrap($result['items'], $result['total'], $page, $perPage));
+    }
+
+    #[Router('/history', methods: ['DELETE'])]
+    #[Auth]
+    public function destroyAll(AuthenticatedUser $user): Response
+    {
+        $this->history->clear($user->id);
+
+        return Response::json(null, 200, 'Reading history cleared.');
+    }
+
+    #[Router('/history/{mangaId}', methods: ['DELETE'])]
+    #[Auth]
+    public function destroy(AuthenticatedUser $user, string $mangaId): Response
+    {
+        if (ctype_digit($mangaId)) {
+            $this->history->delete($user->id, (int) $mangaId);
+        }
+
+        return Response::json(null, 200, 'Reading history entry removed.');
+    }
+
+    /**
+     * The reading progress the authenticated user has on a manga, used to mark the chapters already read.
+     */
+    #[Router('/mangas/{slug}/progress', methods: ['GET'])]
+    #[Auth]
+    public function progress(AuthenticatedUser $user, string $slug): Response
+    {
+        $manga = $this->mangas->findActiveBySlug($slug);
+
+        if ($manga === null) {
+            throw new NotFoundException('Manga not found.');
+        }
+
+        $entry = $this->history->findForManga($user->id, $manga->id);
+
+        return Response::json([
+            'manga_id' => $manga->id,
+            'chapter_id' => $entry['chapter_id'] ?? null,
+            'chapter_number' => $entry['chapter_number'] ?? null,
+            'exists' => $entry !== null,
+        ]);
     }
 
     #[Router('/history/{mangaId}', methods: ['PUT'])]

@@ -60,24 +60,46 @@ final class FavoriteRepository
     }
 
     /**
-     * List a page of favorite manga ids, most recently added first.
+     * List a page of favorite manga ids, most recently added first unless sorted by name.
      * @param int $userId Account
+     * @param array{search?: string|null, sort?: string|null} $filters Optional name search and sort ("recent" or "title")
      * @param int $page 1-based page number
      * @param int $perPage Number of mangas per page
      * @return array{ids: list<int>, total: int}
      */
-    public function paginate(int $userId, int $page, int $perPage): array
+    public function paginate(int $userId, array $filters, int $page, int $perPage): array
     {
-        $count = $this->pdo->prepare('SELECT COUNT(*) FROM favorites WHERE user_id = :user_id');
-        $count->execute(['user_id' => $userId]);
+        $search = trim((string) ($filters['search'] ?? ''));
+
+        $conditions = ['f.user_id = :user_id'];
+        $parameters = ['user_id' => $userId];
+
+        if ($search !== '') {
+            $conditions[] = 'm.name LIKE :search';
+            $parameters['search'] = '%' . $search . '%';
+        }
+
+        $where = implode(' AND ', $conditions);
+
+        $count = $this->pdo->prepare(
+            'SELECT COUNT(*) FROM favorites f JOIN mangas m ON m.id = f.manga_id WHERE ' . $where
+        );
+        $count->execute($parameters);
         $total = (int) $count->fetchColumn();
 
+        $order = ($filters['sort'] ?? 'recent') === 'title'
+            ? 'm.name ASC'
+            : 'f.created_at DESC, f.id DESC';
+
         $statement = $this->pdo->prepare(
-            'SELECT manga_id FROM favorites WHERE user_id = :user_id
-             ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset'
+            'SELECT f.manga_id FROM favorites f JOIN mangas m ON m.id = f.manga_id
+             WHERE ' . $where . ' ORDER BY ' . $order . ' LIMIT :limit OFFSET :offset'
         );
 
-        $statement->bindValue(':user_id', $userId, PDO::PARAM_INT);
+        foreach ($parameters as $name => $value) {
+            $statement->bindValue(':' . $name, $value);
+        }
+
         $statement->bindValue(':limit', $perPage, PDO::PARAM_INT);
         $statement->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
         $statement->execute();
@@ -86,5 +108,17 @@ final class FavoriteRepository
             'ids' => array_map('intval', $statement->fetchAll(PDO::FETCH_COLUMN)),
             'total' => $total,
         ];
+    }
+
+    /**
+     * Count how many mangas the user has favorited.
+     * @param int $userId Account
+     */
+    public function countForUser(int $userId): int
+    {
+        $statement = $this->pdo->prepare('SELECT COUNT(*) FROM favorites WHERE user_id = :user_id');
+        $statement->execute(['user_id' => $userId]);
+
+        return (int) $statement->fetchColumn();
     }
 }

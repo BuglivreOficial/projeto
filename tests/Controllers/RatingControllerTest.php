@@ -74,6 +74,31 @@ final class RatingControllerTest extends TestCase
         $this->controller->rate($this->user(1), $this->request(5), 'missing');
     }
 
+    public function testShowReturnsTheScoreOfTheUserAndTheSummary(): void
+    {
+        $manga = $this->create('One Piece');
+        $this->controller->rate($this->user(1), $this->request(5), $manga->slug);
+        $this->controller->rate($this->user(2), $this->request(3), $manga->slug);
+
+        $response = $this->controller->show($this->user(1), $manga->slug);
+
+        $this->assertSame(200, $response->status());
+        $this->assertSame(5, $response->data()['score']);
+        $this->assertSame(4.0, $response->data()['average']);
+        $this->assertSame(2, $response->data()['count']);
+    }
+
+    public function testShowReportsNoScoreForAnUnratedUser(): void
+    {
+        $manga = $this->create('One Piece');
+
+        $response = $this->controller->show($this->user(1), $manga->slug);
+
+        $this->assertNull($response->data()['score']);
+        $this->assertNull($response->data()['average']);
+        $this->assertSame(0, $response->data()['count']);
+    }
+
     private function user(int $id): AuthenticatedUser
     {
         return new AuthenticatedUser($id, 'user' . $id . '@example.com', 'user');

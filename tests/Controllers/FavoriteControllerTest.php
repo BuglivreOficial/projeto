@@ -65,6 +65,32 @@ final class FavoriteControllerTest extends TestCase
         $this->assertSame(1, $response->data()['meta']['total']);
     }
 
+    public function testIndexSearchesTheFavoritesByName(): void
+    {
+        $piece = $this->create('One Piece');
+        $naruto = $this->create('Naruto');
+        $this->controller->store($this->user(), (string) $piece->id);
+        $this->controller->store($this->user(), (string) $naruto->id);
+
+        $response = $this->controller->index($this->request(['q' => 'piece']), $this->user());
+
+        $this->assertCount(1, $response->data()['items']);
+        $this->assertSame('One Piece', $response->data()['items'][0]['name']);
+    }
+
+    public function testIndexSortsTheFavoritesByTitle(): void
+    {
+        $akira = $this->create('Akira');
+        $zoro = $this->create('Zoro');
+        $this->controller->store($this->user(), (string) $akira->id);
+        $this->controller->store($this->user(), (string) $zoro->id);
+
+        $response = $this->controller->index($this->request(['sort' => 'title']), $this->user());
+
+        $this->assertSame('Akira', $response->data()['items'][0]['name']);
+        $this->assertSame('Zoro', $response->data()['items'][1]['name']);
+    }
+
     public function testDestroyRemovesAMangaFromTheFavorites(): void
     {
         $manga = $this->create('One Piece');
@@ -88,9 +114,12 @@ final class FavoriteControllerTest extends TestCase
         return new AuthenticatedUser(1, 'ana@example.com', 'user');
     }
 
-    private function request(): Request
+    /**
+     * @param array<string, string> $query Query string parameters
+     */
+    private function request(array $query = []): Request
     {
-        return new Request('GET', '/favorites', '127.0.0.1');
+        return new Request('GET', '/favorites', '127.0.0.1', [], [], [], $query);
     }
 
     private function countFavorites(): int
