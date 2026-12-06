@@ -6,6 +6,7 @@
 /storage/logs/
 /storage/meilisearch/
 /tools/
+/public/uploads/
 /.phpunit.cache/
 .phpunit.result.cache
 .idea/

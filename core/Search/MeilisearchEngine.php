@@ -109,14 +109,17 @@ final class MeilisearchEngine implements SearchEngine
     /**
      * Build the Meilisearch filter expression from the catalog filters: the active flag is always
      * applied, the remaining facets only when present.
-     * @param array $filters Filter values (categoryId, authorId, status)
+     * @param array $filters Filter values (categoryIds, authorId, status)
      */
     private function filterExpression(array $filters): string
     {
         $conditions = ['active = true'];
 
-        if (($filters['categoryId'] ?? null) !== null) {
-            $conditions[] = 'category_ids = ' . (int) $filters['categoryId'];
+        $categoryIds = $filters['categoryIds'] ?? null;
+
+        if (is_array($categoryIds) && $categoryIds !== []) {
+            $ids = implode(', ', array_map(static fn ($id): string => (string) (int) $id, $categoryIds));
+            $conditions[] = 'category_ids IN [' . $ids . ']';
         }
 
         if (($filters['authorId'] ?? null) !== null) {

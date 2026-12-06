@@ -193,6 +193,20 @@ final class CatalogMangaControllerTest extends TestCase
         $this->assertSame('One Piece', $response->data()['items'][0]['name']);
     }
 
+    public function testIndexFiltersByMultipleCategories(): void
+    {
+        $action = $this->categories->create('Ação');
+        $adventure = $this->categories->create('Aventura');
+        $this->create('One Piece', [$action->id]);
+        $this->create('Naruto', [$adventure->id]);
+        $this->create('Bleach', []);
+
+        $response = $this->controller->index($this->request(['category' => ['acao', 'aventura']]));
+
+        $this->assertCount(2, $response->data()['items']);
+        $this->assertSame(['One Piece', 'Naruto'], array_column($response->data()['items'], 'name'));
+    }
+
     public function testIndexReturnsEmptyWhenTheCategoryDoesNotExist(): void
     {
         $this->create('One Piece');
@@ -283,7 +297,7 @@ final class CatalogMangaControllerTest extends TestCase
     }
 
     /**
-     * @param array<string, string> $query
+     * @param array<string, string|list<string>> $query
      */
     private function request(array $query = []): Request
     {

@@ -95,7 +95,7 @@ final class MangaController
      * Resolve a page of mangas. A free-text query goes through the search engine when it is
      * configured and reachable; every other case (no query, no engine, or a failing engine) falls
      * back to the MySQL query, so the catalog never depends on the search service being up.
-     * @param array{search: string|null, categoryId: int|null, authorId: int|null, status: string|null} $filters
+     * @param array{search: string|null, categoryIds: list<int>|null, authorId: int|null, status: string|null} $filters
      * @return array{items: list<Manga>, total: int}
      */
     private function search(array $filters, int $page, int $perPage): array
@@ -117,13 +117,13 @@ final class MangaController
 
     /**
      * Build the filter set from the query string. An unknown value simply matches nothing.
-     * @return array{search: string|null, categoryId: int|null, authorId: int|null, status: string|null}
+     * @return array{search: string|null, categoryIds: list<int>|null, authorId: int|null, status: string|null}
      */
     private function filters(Request $request): array
     {
         return [
             'search' => $request->query('q'),
-            'categoryId' => $this->categoryId($request->query('category')),
+            'categoryIds' => $this->categoryIds($request),
             'authorId' => $this->authorId($request->query('author')),
             'status' => $this->status($request->query('status')),
         ];
@@ -145,20 +145,32 @@ final class MangaController
     }
 
     /**
-     * Resolve the category filter from a numeric id or a slug; null leaves the filter off and an
-     * unknown value resolves to 0, so the page comes back empty instead of ignoring the filter.
+     * Resolve the category filter from the repeated `category` parameter, accepting each value as a
+     * numeric id or a slug. An empty list leaves the filter off; an unknown value resolves to 0, so
+     * the page comes back empty instead of ignoring the filter.
+     * @return list<int>|null Resolved category ids, or null when no filter was sent
      */
-    private function categoryId(?string $value): ?int
+    private function categoryIds(Request $request): ?array
     {
-        if ($value === null || $value === '') {
+        $values = array_values(array_filter(
+            $request->queryList('category'),
+            static fn (string $value): bool => trim($value) !== ''
+        ));
+
+        if ($values === []) {
             return null;
         }
 
-        $category = ctype_digit($value)
-            ? $this->categories->findById((int) $value)
-            : $this->categories->findBySlug($value);
+        return array_map(
+            function (string $value): int {
+                $category = ctype_digit($value)
+                    ? $this->categories->findById((int) $value)
+                    : $this->categories->findBySlug($value);
 
-        return $category?->id ?? 0;
+                return $category?->id ?? 0;
+            },
+            $values
+        );
     }
 
     /**

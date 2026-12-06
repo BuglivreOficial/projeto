@@ -91,6 +91,28 @@ final class Request
     }
 
     /**
+     * Read a query parameter as a list of values. A repeated parameter (e.g. `?category[]=1&category[]=2`)
+     * arrives as an array; a lone scalar is wrapped in a single-item list. Non-scalar entries are dropped.
+     * @param string $name Query parameter name
+     * @return list<string> The scalar values of the parameter, empty when it is absent
+     */
+    public function queryList(string $name): array
+    {
+        $value = $this->query[$name] ?? null;
+
+        if ($value === null) {
+            return [];
+        }
+
+        $values = is_array($value) ? $value : [$value];
+
+        return array_values(array_map(
+            static fn ($item): string => (string) $item,
+            array_filter($values, static fn ($item): bool => is_scalar($item))
+        ));
+    }
+
+    /**
      * Build the request from the PHP superglobals.
      * @param list<string> $trustedProxies IPs or CIDR ranges of the proxies in front of the app;
      *        X-Forwarded-For is honoured only when the direct peer belongs to this list

@@ -39,7 +39,7 @@ final class MangaRepository
     /**
      * List the active mangas matching the filters, paginated.
      * Every filter is optional; an absent one is simply not applied, and an unknown value matches nothing.
-     * @param array{search?: string|null, categoryId?: int|null, authorId?: int|null, status?: string|null} $filters
+     * @param array{search?: string|null, categoryIds?: list<int>|null, authorId?: int|null, status?: string|null} $filters
      * @param int $page 1-based page number
      * @param int $perPage Number of mangas per page
      * @return array{items: list<Manga>, total: int} Page of mangas with its category ids, plus the total of matches
@@ -59,9 +59,16 @@ final class MangaRepository
             $parameters['search_title'] = '%' . self::escapeLike($search) . '%';
         }
 
-        if (($filters['categoryId'] ?? null) !== null) {
-            $conditions[] = 'EXISTS (SELECT 1 FROM manga_categories mc WHERE mc.manga_id = m.id AND mc.category_id = :category_id)';
-            $parameters['category_id'] = (int) $filters['categoryId'];
+        $categoryIds = $filters['categoryIds'] ?? null;
+
+        if (is_array($categoryIds) && $categoryIds !== []) {
+            $placeholders = [];
+            foreach (array_values($categoryIds) as $index => $categoryId) {
+                $name = 'category_id_' . $index;
+                $placeholders[] = ':' . $name;
+                $parameters[$name] = (int) $categoryId;
+            }
+            $conditions[] = 'EXISTS (SELECT 1 FROM manga_categories mc WHERE mc.manga_id = m.id AND mc.category_id IN (' . implode(', ', $placeholders) . '))';
         }
 
         if (($filters['authorId'] ?? null) !== null) {

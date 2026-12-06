@@ -519,14 +519,14 @@ Parâmetros de query de `GET /mangas` (todos opcionais):
 | Parâmetro | Efeito |
 |---|---|
 | `q` | Busca textual. Quando um motor de busca está configurado, consulta o índice (tolerante a erros de digitação e títulos alternativos); sem motor (ou se ele falhar), cai no `LIKE %q%` do MySQL. |
-| `category` | Filtra por categoria, aceitando **id ou slug**. Valor sem correspondência devolve página vazia (não ignora o filtro). |
+| `category` | Filtra por categoria(s), aceitando **id ou slug**. Pode ser repetido (`category[]=acao&category[]=aventura`) para casar **qualquer** das categorias informadas (`IN`). Um valor sem correspondência contribui com `0` e, sozinho, devolve página vazia (não ignora o filtro). |
 | `author` | Filtra por autor, aceitando **id ou slug** (mesma regra do `category`). |
 | `status` | Filtra pelo `status` (`App\Models\Manga::STATUSES`). |
 | `page` | Página (1-based, padrão `1`). |
 | `per_page` | Itens por página (padrão `20`, teto `100`). |
 
-- `Core\Http\Request` agora expõe a query string: `Request::query(string $name, ?string $default = null): ?string` devolve o parâmetro (ou o default quando ausente/não escalar), e `Request::fromGlobals()` popula a query a partir de `$_GET`.
-- `App\Repositories\MangaRepository` ganhou `paginate(array $filters, int $page, int $perPage): array` (devolve `['items' => list<Manga>, 'total' => int]`, sempre com `is_active = 1` e filtros opcionais `search`/`categoryId`/`authorId`/`status`), `recent(int $page, int $perPage): array` (mesma forma, ordenado pelo `MAX(chapters.created_at)` do mangá) e `findActiveBySlug()`; `App\Repositories\CategoryRepository` ganhou `allActive()`.
+- `Core\Http\Request` agora expõe a query string: `Request::query(string $name, ?string $default = null): ?string` devolve o parâmetro (ou o default quando ausente/não escalar), `Request::queryList(string $name): list<string>` devolve os valores de um parâmetro repetido (escalar vira lista de um item), e `Request::fromGlobals()` popula a query a partir de `$_GET`.
+- `App\Repositories\MangaRepository` ganhou `paginate(array $filters, int $page, int $perPage): array` (devolve `['items' => list<Manga>, 'total' => int]`, sempre com `is_active = 1` e filtros opcionais `search`/`categoryIds`/`authorId`/`status`), `recent(int $page, int $perPage): array` (mesma forma, ordenado pelo `MAX(chapters.created_at)` do mangá) e `findActiveBySlug()`; `App\Repositories\CategoryRepository` ganhou `allActive()`.
 - `/mangas/recent` é servido pela rota **literal**, que o `RouteCollection` casa antes do template dinâmico `/mangas/{slug}` (match exato primeiro).
 - **`q` com motor de busca**: `Catalog\MangaController::search()` envia o termo ao `Core\Search\SearchEngine` (injetado por parâmetro opcional; padrão vem de `SearchEngineFactory::fromConfig()`), passa os filtros como expressão e hidrata a página de ids com `MangaRepository::findManyByIds()` (preserva a ordem de relevância). Sem motor configurado, com termo vazio, ou em qualquer falha do motor (o serviço é **opcional**), o método devolve `MangaRepository::paginate()` — ou seja, o catálogo nunca cai por indisponibilidade do índice. Ver a seção **Pesquisa**.
 - Os capítulos usam o `Core\Storage\CbzExtractor` (injetado no controller): o novo `pages(string $folder): list<string>` devolve as URLs públicas das páginas já gravadas, na ordem de leitura (nome = sequência zero-padded), e `[]` quando a pasta não existe.

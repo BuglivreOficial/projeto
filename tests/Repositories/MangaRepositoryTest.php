@@ -294,10 +294,22 @@ final class MangaRepositoryTest extends TestCase
         $this->create('One Piece', [1, 2]);
         $this->create('Naruto', [2]);
 
-        $result = $this->repository->paginate($this->filters(['categoryId' => 1]), 1, 20);
+        $result = $this->repository->paginate($this->filters(['categoryIds' => [1]]), 1, 20);
 
         $this->assertSame(1, $result['total']);
         $this->assertSame('One Piece', $result['items'][0]->name);
+    }
+
+    public function testPaginateFiltersByMultipleCategories(): void
+    {
+        $this->create('One Piece', [1]);
+        $this->create('Naruto', [2]);
+        $this->create('Bleach', [3]);
+
+        $result = $this->repository->paginate($this->filters(['categoryIds' => [1, 2]]), 1, 20);
+
+        $this->assertSame(2, $result['total']);
+        $this->assertSame(['One Piece', 'Naruto'], array_column($result['items'], 'name'));
     }
 
     public function testPaginateFiltersByAuthor(): void
@@ -397,13 +409,13 @@ final class MangaRepositoryTest extends TestCase
     }
 
     /**
-     * @param array{search?: string|null, categoryId?: int|null, authorId?: int|null, status?: string|null} $overrides
-     * @return array{search: string|null, categoryId: int|null, authorId: int|null, status: string|null}
+     * @param array{search?: string|null, categoryIds?: list<int>|null, authorId?: int|null, status?: string|null} $overrides
+     * @return array{search: string|null, categoryIds: list<int>|null, authorId: int|null, status: string|null}
      */
     private function filters(array $overrides = []): array
     {
         return array_merge(
-            ['search' => null, 'categoryId' => null, 'authorId' => null, 'status' => null],
+            ['search' => null, 'categoryIds' => null, 'authorId' => null, 'status' => null],
             $overrides
         );
     }
