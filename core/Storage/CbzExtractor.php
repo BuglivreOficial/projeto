@@ -21,6 +21,9 @@ final class CbzExtractor
     /** Number taken from the page file name to order the pages. */
     private const NUMBER_PATTERN = '/(\d+)/';
 
+    /** Largest decompressed size accepted for a single page, guarding against zip bombs. */
+    private const MAX_PAGE_BYTES = 20 * 1024 * 1024;
+
     /**
      * @param string $directory Absolute directory the pages are extracted to
      * @param string $publicPrefix URL prefix prepended to each stored page
@@ -121,6 +124,12 @@ final class CbzExtractor
         $stored = [];
 
         foreach ($entries as $index => $entry) {
+            $stat = $zip->statName($entry);
+
+            if (is_array($stat) && ($stat['size'] ?? 0) > self::MAX_PAGE_BYTES) {
+                throw new RuntimeException('A page of the archive is too large.');
+            }
+
             $name = sprintf('%04d.%s', $index + 1, $this->extension($entry));
             $contents = $zip->getFromName($entry);
 
@@ -205,7 +214,7 @@ final class CbzExtractor
     private function ensureDirectory(string $directory): void
     {
         if (!is_dir($directory)) {
-            mkdir($directory, 0777, true);
+            mkdir($directory, 0755, true);
         }
     }
 }

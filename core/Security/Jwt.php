@@ -3,9 +3,13 @@ namespace Core\Security;
 
 use Firebase\JWT\JWT as FirebaseJwt;
 use Firebase\JWT\Key;
+use RuntimeException;
 
 final class Jwt
 {
+    /** HS256 expects a signing key of at least 32 bytes. */
+    private const MIN_SECRET_LENGTH = 32;
+
     /**
      * @param string $secret Signing secret shared by issuer and verifier
      * @param int $ttl Token lifetime in seconds
@@ -19,13 +23,17 @@ final class Jwt
 
     /**
      * Build the service from the JWT_* environment variables.
+     * @throws RuntimeException When JWT_SECRET is missing or too short to sign HS256 tokens safely
      */
     public static function fromEnvironment(): self
     {
-        return new self(
-            (string) ($_ENV['JWT_SECRET'] ?? ''),
-            (int) ($_ENV['JWT_TTL'] ?? 3600)
-        );
+        $secret = (string) ($_ENV['JWT_SECRET'] ?? '');
+
+        if (strlen($secret) < self::MIN_SECRET_LENGTH) {
+            throw new RuntimeException('JWT_SECRET must be set to a random string of at least 32 bytes.');
+        }
+
+        return new self($secret, (int) ($_ENV['JWT_TTL'] ?? 3600));
     }
 
     /**

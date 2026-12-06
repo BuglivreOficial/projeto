@@ -92,8 +92,10 @@ final class Request
 
     /**
      * Build the request from the PHP superglobals.
+     * @param list<string> $trustedProxies IPs or CIDR ranges of the proxies in front of the app;
+     *        X-Forwarded-For is honoured only when the direct peer belongs to this list
      */
-    public static function fromGlobals(): self
+    public static function fromGlobals(array $trustedProxies = []): self
     {
         // The body is read once: it feeds both the parsed input and the raw payload kept for
         // signature checks (reading php://input twice is not reliable).
@@ -102,13 +104,109 @@ final class Request
         return new self(
             $_SERVER['REQUEST_METHOD'] ?? 'GET',
             (string) (parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/'),
-            $_SERVER['REMOTE_ADDR'] ?? 'unknown',
+            self::resolveIp($trustedProxies),
             self::parseInput($_SERVER['CONTENT_TYPE'] ?? '', $body, $_POST),
             self::collectHeaders(),
             self::collectFiles($_FILES),
             $_GET,
             $body
         );
+    }
+
+    /**
+     * Resolve the client IP, trusting X-Forwarded-For only when the direct peer is a known proxy.
+     * @param list<string> $trustedProxies IPs or CIDR ranges of trusted proxies
+     */
+    private static function resolveIp(array $trustedProxies): string
+    {
+        $remote = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+
+        if ($remote === '' || !self::isTrustedProxy($remote, $trustedProxies)) {
+            return $remote !== '' ? $remote : 'unknown';
+        }
+
+        $forwarded = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? '';
+
+        if (!is_string($forwarded)) {
+            return $remote;
+        }
+
+        // Walk from the closest hop to the farthest, stopping at the first address that is not a
+        // trusted proxy: that is the real client, and any value it may have injected is behind us.
+        foreach (array_reverse(explode(',', $forwarded)) as $candidate) {
+            $ip = trim($candidate);
+
+            if ($ip === '' || !filter_var($ip, FILTER_VALIDATE_IP)) {
+                continue;
+            }
+
+            if (!self::isTrustedProxy($ip, $trustedProxies)) {
+                return $ip;
+            }
+        }
+
+        return $remote;
+    }
+
+    /**
+     * @param list<string> $trustedProxies IPs or CIDR ranges of trusted proxies
+     */
+    private static function isTrustedProxy(string $ip, array $trustedProxies): bool
+    {
+        foreach ($trustedProxies as $trusted) {
+            $trusted = (string) $trusted;
+
+            if ($trusted === $ip || self::matchesCidr($ip, $trusted)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether an IP falls inside a CIDR range such as 10.0.0.0/8.
+     */
+    private static function matchesCidr(string $ip, string $cidr): bool
+    {
+        if (!str_contains($cidr, '/')) {
+            return false;
+        }
+
+        [$subnet, $bits] = explode('/', $cidr, 2);
+
+        if (!ctype_digit($bits)) {
+            return false;
+        }
+
+        $ipBinary = @inet_pton($ip);
+        $subnetBinary = @inet_pton($subnet);
+
+        if ($ipBinary === false || $subnetBinary === false || strlen($ipBinary) !== strlen($subnetBinary)) {
+            return false;
+        }
+
+        $length = (int) $bits;
+
+        if ($length > strlen($ipBinary) * 8) {
+            return false;
+        }
+
+        $fullBytes = intdiv($length, 8);
+
+        if ($fullBytes > 0 && substr($ipBinary, 0, $fullBytes) !== substr($subnetBinary, 0, $fullBytes)) {
+            return false;
+        }
+
+        $remainingBits = $length % 8;
+
+        if ($remainingBits === 0) {
+            return true;
+        }
+
+        $mask = (0xFF << (8 - $remainingBits)) & 0xFF;
+
+        return (ord($ipBinary[$fullBytes]) & $mask) === (ord($subnetBinary[$fullBytes]) & $mask);
     }
 
     /**

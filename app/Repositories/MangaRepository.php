@@ -52,8 +52,11 @@ final class MangaRepository
         $search = trim((string) ($filters['search'] ?? ''));
 
         if ($search !== '') {
-            $conditions[] = '(m.name LIKE :search OR EXISTS (SELECT 1 FROM manga_titles t WHERE t.manga_id = m.id AND t.title LIKE :search))';
-            $parameters['search'] = '%' . $search . '%';
+            // Native prepared statements reject a named placeholder used twice, so the title
+            // subquery binds the same term under its own name.
+            $conditions[] = '(m.name LIKE :search_name OR EXISTS (SELECT 1 FROM manga_titles t WHERE t.manga_id = m.id AND t.title LIKE :search_title))';
+            $parameters['search_name'] = '%' . self::escapeLike($search) . '%';
+            $parameters['search_title'] = '%' . self::escapeLike($search) . '%';
         }
 
         if (($filters['categoryId'] ?? null) !== null) {
@@ -122,6 +125,14 @@ final class MangaRepository
         $statement->execute();
 
         return ['items' => $this->hydrate($statement->fetchAll()), 'total' => $total];
+    }
+
+    /**
+     * Escape the LIKE wildcards so a user term is matched literally instead of as a pattern.
+     */
+    private static function escapeLike(string $value): string
+    {
+        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
     }
 
     /**

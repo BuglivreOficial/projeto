@@ -46,22 +46,22 @@ final class Application
 
         $guarded = new AuthMiddleware(
             Jwt::fromEnvironment(),
-            new TokenBlacklist($redis),
-            new TokenVersionGuard($redis, new UserRepository(Database::connection())),
+            new TokenBlacklist($redis, $logger),
+            new TokenVersionGuard($redis, new UserRepository(Database::connection()), $logger),
             $logger
         );
 
         $router = new Router(
             new RouteLoader($this->basePath . '/app/Controllers', new RouteCache($this->basePath . '/cache/routes.php')),
             new Dispatcher(new Validator(), $guarded),
-            new RateLimiter($redis)
+            new RateLimiter($redis, $logger)
         );
 
         $handler = new ExceptionHandler((bool) $this->config->get('app.debug', false), $logger);
 
         $cors = Cors::fromConfig((array) $this->config->get('cors', []));
 
-        $request = Request::fromGlobals();
+        $request = Request::fromGlobals((array) $this->config->get('app.trusted_proxies', []));
         $startedAt = microtime(true);
 
         if ($request->method === 'OPTIONS') {

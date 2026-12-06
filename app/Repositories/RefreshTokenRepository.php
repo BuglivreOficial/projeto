@@ -50,12 +50,15 @@ final class RefreshTokenRepository
     /**
      * Remove a single refresh token by its hash; used to rotate a token on every exchange.
      * @param string $tokenHash SHA-256 hash of the token
+     * @return bool True when a row was removed, false when the token was already consumed
      */
-    public function deleteByHash(string $tokenHash): void
+    public function deleteByHash(string $tokenHash): bool
     {
         $statement = $this->pdo->prepare('DELETE FROM refresh_tokens WHERE token_hash = :token_hash');
 
         $statement->execute(['token_hash' => $tokenHash]);
+
+        return $statement->rowCount() > 0;
     }
 
     /**

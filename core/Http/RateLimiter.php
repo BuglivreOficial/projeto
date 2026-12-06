@@ -1,7 +1,10 @@
 <?php
 namespace Core\Http;
 
+use Core\Log\LoggerInterface;
+use Core\Log\NullLogger;
 use Predis\Client;
+use Throwable;
 
 final class RateLimiter
 {
@@ -17,7 +20,12 @@ end
 return {current, redis.call('TTL', KEYS[1])}
 LUA;
 
-    public function __construct(private Client $client) {}
+    private LoggerInterface $logger;
+
+    public function __construct(private Client $client, ?LoggerInterface $logger = null)
+    {
+        $this->logger = $logger ?? new NullLogger();
+    }
 
     /**
      * Registra um acesso para a chave informada e verifica se ainda está dentro do limite.
@@ -29,7 +37,17 @@ LUA;
      */
     public function attempt(string $key, int $maxAttempts, int $window): array
     {
-        [$count, $retryAfter] = $this->client->eval(self::SCRIPT, 1, 'rate-limit:' . md5($key), $window);
+        try {
+            [$count, $retryAfter] = $this->client->eval(self::SCRIPT, 1, 'rate-limit:' . md5($key), $window);
+        } catch (Throwable $exception) {
+            // The limiter must never take the API down: a Redis outage fails open instead of
+            // surfacing a 500 on every rate limited route.
+            $this->logger->error('Rate limiter backend is unavailable; failing open.', [
+                'exception' => $exception,
+            ]);
+
+            return ['allowed' => true, 'remaining' => $maxAttempts, 'retryAfter' => 0];
+        }
 
         return [
             'allowed' => $count <= $maxAttempts,

@@ -69,7 +69,8 @@ final class ReadingHistoryRepository
     {
         $search = trim((string) ($filters['search'] ?? ''));
 
-        $conditions = ['h.user_id = :user_id'];
+        // Inactive mangas are excluded from both the page and the count, so meta.total matches the items.
+        $conditions = ['h.user_id = :user_id', 'm.is_active = 1'];
         $parameters = ['user_id' => $userId];
 
         if ($search !== '') {

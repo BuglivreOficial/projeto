@@ -112,8 +112,11 @@ final class AuthController {
             throw new ForbiddenException('This account has been banned.');
         }
 
-        // Rotate: the presented token is consumed and replaced by a fresh one.
-        $this->refreshTokens->deleteByHash($hash);
+        // Rotate: consume the presented token atomically; a concurrent replay of the same token
+        // loses the race and is rejected, so a refresh token is truly single use.
+        if (!$this->refreshTokens->deleteByHash($hash)) {
+            throw new UnauthorizedException('Invalid refresh token.');
+        }
 
         return Response::json($this->token($user), 200, 'Token refreshed.');
     }

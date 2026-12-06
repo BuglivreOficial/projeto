@@ -38,7 +38,7 @@ final class AdminMangaController
     private const MANAGERS = [User::ROLE_MODERATOR, User::ROLE_ADMIN];
 
     /** Largest accepted cover file, in bytes. */
-    private const MAX_COVER_SIZE = 2 * 1024 * 1024;
+    private const MAX_COVER_SIZE = 10 * 1024 * 1024;
 
     private MangaRepository $mangas;
     private AuthorRepository $authors;
