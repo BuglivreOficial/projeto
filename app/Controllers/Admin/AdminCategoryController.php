@@ -6,6 +6,7 @@ use App\Repositories\CategoryRepository;
 use App\Requests\CreateCategoryRequest;
 use App\Requests\UpdateCategoryRequest;
 use Core\Attributes\Auth;
+use Core\Attributes\InvalidatesCache;
 use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
 use Core\Attributes\Validate;
@@ -43,6 +44,7 @@ final class AdminCategoryController extends AdminTaxonomyController
 
     #[Router('/admin/categories', methods: ['POST'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     #[Validate(CreateCategoryRequest::class)]
     public function store(AuthenticatedUser $user, CreateCategoryRequest $request): Response
     {
@@ -51,6 +53,7 @@ final class AdminCategoryController extends AdminTaxonomyController
 
     #[Router('/admin/categories/{id}', methods: ['PUT'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     #[Validate(UpdateCategoryRequest::class)]
     public function update(AuthenticatedUser $user, UpdateCategoryRequest $request, string $id): Response
     {
@@ -59,6 +62,7 @@ final class AdminCategoryController extends AdminTaxonomyController
 
     #[Router('/admin/categories/{id}/activate', methods: ['POST'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     public function activate(AuthenticatedUser $user, string $id): Response
     {
         return $this->respondActivated($id);
@@ -66,6 +70,7 @@ final class AdminCategoryController extends AdminTaxonomyController
 
     #[Router('/admin/categories/{id}/deactivate', methods: ['POST'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     public function deactivate(AuthenticatedUser $user, string $id): Response
     {
         return $this->respondDeactivated($id);
@@ -73,6 +78,7 @@ final class AdminCategoryController extends AdminTaxonomyController
 
     #[Router('/admin/categories/{id}', methods: ['DELETE'])]
     #[Auth(roles: [User::ROLE_ADMIN])]
+    #[InvalidatesCache]
     public function destroy(AuthenticatedUser $user, string $id): Response
     {
         return $this->respondDeleted($id);

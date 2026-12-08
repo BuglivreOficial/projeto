@@ -78,7 +78,7 @@ final class AuthController {
     }
 
     #[Router('/login', methods: ['POST'])]
-    #[RateLimit(maxAttempts: 5, window: 60)]
+    #[RateLimit(maxAttempts: 5, window: 60, bruteForce: true)]
     #[Validate(LoginRequest::class)]
     public function login(LoginRequest $request): Response {
         $user = str_contains($request->identifier, '@')

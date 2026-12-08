@@ -14,6 +14,7 @@ use Core\Attributes\Validate;
 use Core\Database\Database;
 use Core\Exceptions\ForbiddenException;
 use Core\Exceptions\NotFoundException;
+use Core\Exceptions\ValidationException;
 use Core\Http\Request;
 use Core\Http\Response;
 use Core\Security\AuthenticatedUser;
@@ -63,6 +64,33 @@ final class CommentController
         $comment = $this->comments->create($user->id, $manga->id, $data->body);
 
         return Response::json($comment->toArray(), 201, 'Comment posted.');
+    }
+
+    #[Router('/comments/{id}/replies', methods: ['POST'])]
+    #[Auth]
+    #[RateLimit(maxAttempts: 20, window: 60)]
+    #[Validate(CreateCommentRequest::class)]
+    public function reply(AuthenticatedUser $user, CreateCommentRequest $data, string $id): Response
+    {
+        $parent = ctype_digit($id) ? $this->comments->findById((int) $id) : null;
+
+        if ($parent === null) {
+            throw new NotFoundException('Comment not found.');
+        }
+
+        if ($parent->parentId !== null) {
+            throw new ValidationException(['parent_id' => ['You can only reply to a top-level comment.']]);
+        }
+
+        $manga = $this->mangas->findById($parent->mangaId);
+
+        if ($manga === null || !$manga->isActive()) {
+            throw new NotFoundException('Manga not found.');
+        }
+
+        $reply = $this->comments->create($user->id, $manga->id, $data->body, $parent->id);
+
+        return Response::json($reply->toArray(), 201, 'Reply posted.');
     }
 
     #[Router('/comments/{id}', methods: ['DELETE'])]

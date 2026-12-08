@@ -91,6 +91,14 @@ final class Request
     }
 
     /**
+     * @return array Raw query string parameters, used to build cache keys
+     */
+    public function queryAll(): array
+    {
+        return $this->query;
+    }
+
+    /**
      * Read a query parameter as a list of values. A repeated parameter (e.g. `?category[]=1&category[]=2`)
      * arrives as an array; a lone scalar is wrapped in a single-item list. Non-scalar entries are dropped.
      * @param string $name Query parameter name

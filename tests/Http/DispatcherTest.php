@@ -8,6 +8,7 @@ use Core\Exceptions\ValidationException;
 use Core\Http\Dispatcher;
 use Core\Http\Request;
 use Core\Http\Response;
+use Core\Http\ResponseCache;
 use Core\Http\Route;
 use Core\Http\RouteMatch;
 use Core\Security\AuthenticatedUser;
@@ -15,6 +16,7 @@ use Core\Security\AuthMiddleware;
 use Core\Security\Jwt;
 use Core\Validation\Validator;
 use PHPUnit\Framework\TestCase;
+use Tests\Support\FakeRedis;
 
 final class DispatcherTest extends TestCase
 {
@@ -137,6 +139,78 @@ final class DispatcherTest extends TestCase
         $this->assertSame('Ana', DispatcherFixtureController::$received->name);
         $this->assertSame('7', DispatcherFixtureController::$id);
     }
+
+    public function testServesCacheableRouteFromRedisOnTheSecondRequest(): void
+    {
+        CacheableFixtureController::$calls = 0;
+
+        $route = new Route('/mangas', CacheableFixtureController::class, 'index', null, null, false, [], false, 60);
+        $request = new Request('GET', '/mangas', '127.0.0.1', [], [], [], ['page' => '1']);
+        $dispatcher = new Dispatcher(new Validator(), null, new ResponseCache(new FakeRedis()));
+
+        $first = $dispatcher->dispatch(new RouteMatch($route, []), $request);
+        $second = $dispatcher->dispatch(new RouteMatch($route, []), $request);
+
+        $this->assertSame(1, CacheableFixtureController::$calls);
+        $this->assertSame($first->data(), $second->data());
+    }
+
+    public function testCacheKeyIncludesTheQueryString(): void
+    {
+        CacheableFixtureController::$calls = 0;
+
+        $route = new Route('/mangas', CacheableFixtureController::class, 'index', null, null, false, [], false, 60);
+        $dispatcher = new Dispatcher(new Validator(), null, new ResponseCache(new FakeRedis()));
+
+        $dispatcher->dispatch(new RouteMatch($route, []), new Request('GET', '/mangas', '127.0.0.1', [], [], [], ['page' => '1']));
+        $dispatcher->dispatch(new RouteMatch($route, []), new Request('GET', '/mangas', '127.0.0.1', [], [], [], ['page' => '2']));
+
+        $this->assertSame(2, CacheableFixtureController::$calls);
+    }
+
+    public function testDoesNotCacheWhenRouteDeclaresNoTtl(): void
+    {
+        CacheableFixtureController::$calls = 0;
+
+        $route = new Route('/mangas', CacheableFixtureController::class, 'index');
+        $request = new Request('GET', '/mangas', '127.0.0.1');
+        $dispatcher = new Dispatcher(new Validator(), null, new ResponseCache(new FakeRedis()));
+
+        $dispatcher->dispatch(new RouteMatch($route, []), $request);
+        $dispatcher->dispatch(new RouteMatch($route, []), $request);
+
+        $this->assertSame(2, CacheableFixtureController::$calls);
+    }
+
+    public function testDoesNotCacheAuthenticatedRoute(): void
+    {
+        $redis = new FakeRedis();
+        $token = (new Jwt(self::SECRET))->encode(['sub' => '7', 'email' => 'ana@example.com', 'role' => 'admin']);
+        $route = new Route('/me', DispatcherFixtureController::class, 'me', null, null, true, [], false, 60);
+        $request = new Request('GET', '/me', '127.0.0.1', [], ['Authorization' => 'Bearer ' . $token]);
+
+        (new Dispatcher(new Validator(), $this->authMiddleware(), new ResponseCache($redis)))
+            ->dispatch(new RouteMatch($route, []), $request);
+
+        $this->assertSame([], $redis->store);
+    }
+
+    public function testRouteFlaggedAsInvalidatingBustsTheCachedResponses(): void
+    {
+        CacheableFixtureController::$calls = 0;
+
+        $cache = new ResponseCache(new FakeRedis());
+        $dispatcher = new Dispatcher(new Validator(), null, $cache);
+
+        $read = new Route('/mangas', CacheableFixtureController::class, 'index', null, null, false, [], false, 60);
+        $write = new Route('/admin/mangas', CacheableFixtureController::class, 'write', null, null, false, [], false, null, true);
+
+        $dispatcher->dispatch(new RouteMatch($read, []), new Request('GET', '/mangas', '127.0.0.1'));
+        $dispatcher->dispatch(new RouteMatch($write, []), new Request('POST', '/admin/mangas', '127.0.0.1'));
+        $dispatcher->dispatch(new RouteMatch($read, []), new Request('GET', '/mangas', '127.0.0.1'));
+
+        $this->assertSame(2, CacheableFixtureController::$calls);
+    }
 }
 
 final class DispatcherFixtureController
@@ -180,4 +254,19 @@ final class DispatcherFixtureRequest
 {
     #[Required]
     public string $name = '';
+}
+
+final class CacheableFixtureController
+{
+    public static int $calls = 0;
+
+    public function index(): Response
+    {
+        return Response::json(['calls' => ++self::$calls]);
+    }
+
+    public function write(): Response
+    {
+        return Response::json(null, 201, 'written');
+    }
 }

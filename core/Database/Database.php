@@ -29,6 +29,9 @@ final class Database
                     PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
                     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                     PDO::ATTR_EMULATE_PREPARES => false,
+                    // Reaproveita a conexão MySQL entre requisições do mesmo worker php-cgi,
+                    // evitando o handshake de conexão (~20ms) a cada requisição.
+                    PDO::ATTR_PERSISTENT => true,
                 ]
             );
         }

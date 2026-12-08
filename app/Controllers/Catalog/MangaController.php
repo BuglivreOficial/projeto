@@ -6,6 +6,7 @@ use App\Models\Manga;
 use App\Repositories\AuthorRepository;
 use App\Repositories\CategoryRepository;
 use App\Repositories\MangaRepository;
+use Core\Attributes\Cache;
 use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
 use Core\Database\Database;
@@ -47,7 +48,8 @@ final class MangaController
     }
 
     #[Router('/mangas', methods: ['GET'])]
-    #[RateLimit(maxAttempts: 60, window: 60)]
+    #[RateLimit(maxAttempts: 60, window: 60, windows: [['max' => 1000, 'window' => 3600]])]
+    #[Cache(ttl: 60)]
     public function index(Request $request): Response
     {
         $page = Pagination::page($request);
@@ -64,6 +66,7 @@ final class MangaController
 
     #[Router('/mangas/recent', methods: ['GET'])]
     #[RateLimit(maxAttempts: 60, window: 60)]
+    #[Cache(ttl: 60)]
     public function recent(Request $request): Response
     {
         $page = Pagination::page($request);
@@ -80,6 +83,7 @@ final class MangaController
 
     #[Router('/mangas/{slug}', methods: ['GET'])]
     #[RateLimit(maxAttempts: 60, window: 60)]
+    #[Cache(ttl: 120)]
     public function show(string $slug): Response
     {
         $manga = $this->mangas->findActiveBySlug($slug);

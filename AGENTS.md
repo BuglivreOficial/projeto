@@ -35,7 +35,8 @@ O cache de rotas (`cache/routes.php`) é gerado automaticamente e invalidado qua
 | `public/index.php` | Front controller (front controller único) |
 | `core/` | Infraestrutura (namespace `Core\`) |
 | `core/Attributes/` | Atributos: `Router`, `RateLimit`, `Validate`, `Auth` e regras de validação |
-| `core/Http/` | `Router`, `Dispatcher`, `Request` (com os arquivos enviados), `UploadedFile`, `Response`, cache e rate limit |
+| `core/Http/` | `Router`, `Dispatcher`, `Request` (com os arquivos enviados), `UploadedFile`, `Response` e cache de resposta |
+| `core/RateLimit/` | Rate limit: `RateLimitMiddleware`, os storages (`RedisRateLimiter`/`ApcuRateLimiter`/`InMemoryRateLimiter`), `FallbackRateLimiter`, `RateLimiterFactory`, identificação do cliente (`ClientIdentifier`), resolução de plano (`RolePlanResolver`/`VipPlanResolver`), `BackoffPolicy` e as métricas |
 | `core/Validation/` | `Rule` (interface) e `Validator` |
 | `core/Docs/` | `OpenApiGenerator` — monta o documento OpenAPI a partir das rotas |
 | `core/Database/` | Conexão PDO (`Database::connection()`) |
@@ -54,15 +55,15 @@ O cache de rotas (`cache/routes.php`) é gerado automaticamente e invalidado qua
 | `app/Search/` | `MangaIndexer` — monta os documentos e sincroniza o índice de busca |
 | `bin/console` | CLI de manutenção (comandos de busca) |
 | `database/migrations/` | Schema SQL versionado |
-| `config/` | Configurações (`app`, `redis`, `database`, `mail`, `docs`, `upload`, `logging`, `search`) |
+| `config/` | Configurações (`app`, `redis`, `database`, `mail`, `docs`, `upload`, `logging`, `search`, `rate_limit`) |
 | `tests/` | Testes PHPUnit (namespace `Tests\`) |
 
 ## Ciclo de uma requisição
 
 1. `public/index.php` → autoload do Composer + `Application::run()`
 2. `Application` carrega o `.env` (phpdotenv) e as configs, monta `Router` e `ExceptionHandler`
-3. `Router::handle()` faz o match, aplica o rate limit e chama o `Dispatcher` com o `Request`
-4. `Dispatcher` aplica o `#[Auth]` (valida o token e injeta `AuthenticatedUser`), valida o body quando a rota declara `#[Validate]` (`Validator::validated()` lança `ValidationException` em caso de erro) e injeta o DTO; quando a action declara `Core\Http\Request` como primeiro parâmetro, o `Request` também é injetado. A ordem dos argumentos é `Request` → `AuthenticatedUser` → DTO → placeholders da rota
+3. `Router::handle()` faz o match e chama o `Dispatcher` com o `Request`
+4. `Dispatcher` aplica o `#[Auth]` (valida o token e injeta `AuthenticatedUser`), em seguida o rate limit (depois do `#[Auth]`, para poder identificar o portador/plano), valida o body quando a rota declara `#[Validate]` (`Validator::validated()` lança `ValidationException` em caso de erro) e injeta o DTO; quando a action declara `Core\Http\Request` como primeiro parâmetro, o `Request` também é injetado. A ordem dos argumentos é `Request` → `AuthenticatedUser` → DTO → placeholders da rota
 5. `Response::send()` imprime o envelope JSON; qualquer exceção passa pelo `ExceptionHandler`
 
 ## Convenções
@@ -190,7 +191,63 @@ $dto = $validator->validated($input, RegisterRequest::class);           // valid
 
 ## Rate limit
 
-`#[RateLimit]` usa scripts Lua atômicos no Redis (`INCR`/`EXPIRE`/`TTL`), com chave `ip + método + path`. Ao estourar, lança `TooManyRequestsException` (429) com os headers `Retry-After`, `X-RateLimit-Limit` e `X-RateLimit-Remaining`.
+O rate limit é aplicado pelo `Dispatcher` **depois do `#[Auth]`** (para poder identificar o portador e o plano) e antes do cache de resposta — assim uma resposta cacheada nunca é servida além do limite. Rotas públicas caem na identidade por IP. Implementação em `core/RateLimit/`, configurada por `config/rate_limit.php` e pelas variáveis `RATE_LIMIT_*`.
+
+**Algoritmo — Sliding Window Counter.** Cada janela guarda dois contadores (a janela atual e a anterior) e estima o consumo ponderando a janela anterior pelo tempo já decorrido: `estimativa = floor(anterior * ((janela - decorrido) / janela)) + atual`. Isso remove a rajada na virada da janela típica do *fixed window* sem o custo de memória do *sliding log*. Toda a decisão roda **atomicamente em um único script Lua** no Redis (um round-trip); no APCu, por um spin lock via `apcu_add`.
+
+**Storages.** `RateLimiterInterface` (`consume(key, rule, now, backoff): RateLimitResult`, `reset(key)`, `isAvailable()`).
+
+| Storage | Papel |
+|---|---|
+| `RedisRateLimiter` | **Padrão**. Script Lua único (`INCR`/`EXPIRE`/ponderação) — atômico e 1 round-trip, com conexão persistente via `REDIS_URL?persistent=1`. |
+| `ApcuRateLimiter` | **Fallback** in-host (spin lock com `apcu_add`). Só habilita se as funções `apcu_*` existirem. |
+| `InMemoryRateLimiter` | Store em memória por processo, **usado nos testes** (o `tests\Support\FakeRedis` não implementa `eval`). |
+| `FallbackRateLimiter` | Decorator: usa o primário e, quando ele está indisponível, cai no secundário; sem nenhum, decide pelo `fail_open`. |
+
+Não há fallback em banco. `driver`/`fallback` são configuráveis (`redis`/`apcu`/`memory`/`''`).
+
+**Identificação do cliente** (`ClientIdentifier`), em ordem de prioridade: **usuário autenticado** (id) → **API key** (header `RATE_LIMIT_API_KEY_HEADER`, padrão `X-Api-Key`) → **IP** (`Request::ip`, já resolvido a partir de `X-Forwarded-For` **apenas para proxies confiáveis**).
+
+**Limites.** `#[RateLimit]` aceita múltiplas janelas simultâneas e override por plano; a requisição é barrada assim que **qualquer** janela estoura.
+
+```php
+#[Router('/login', methods: ['POST'])]
+#[RateLimit(maxAttempts: 5, window: 60, bruteForce: true)]
+public function login(LoginRequest $request): Response { /* ... */ }
+
+#[Router('/mangas', methods: ['GET'])]
+#[RateLimit(maxAttempts: 60, window: 60, windows: [['max' => 1000, 'window' => 3600]])]
+public function index(): Response { /* ... */ }
+```
+
+| Parâmetro | Efeito |
+|---|---|
+| `maxAttempts` | Tentativas permitidas na janela (padrão `60`). |
+| `window` | Duração da janela em segundos (padrão `60`). |
+| `windows` | Janelas extras simultâneas (`[['max' => …, 'window' => …]]`), p.ex. 10/segundo **e** 1000/hora. |
+| `plans` | Override por plano (`['pro' => 300]`); o valor do plano casado **sobrescreve** o limite da rota. |
+| `bruteForce` | Adiciona contadores anti-brute-force por IP e por conta (ver abaixo). |
+
+**Planos.** O plano vem do papel do token — `user` ⇒ **free**, `vip` ⇒ **pro**, `admin`/`moderador` ⇒ **admin**; visitantes são `guest`. `RolePlanResolver` resolve por papel e `VipPlanResolver` (encadeado) distingue o VIP real de um `user` comum. O override pode vir do `plans` da rota (tem prioridade) ou do `plans` da config; **o limite do plano sobrescreve o da rota**.
+
+**Brute force** (`bruteForce: true`, config `brute_force`). Adiciona dois contadores (padrão `max` 10 / `window` 300s), **namespaceados por rota** para um bloqueio em `/login` não vazar para `/register`: um por **IP** (um atacante não pulveriza contas a partir de um IP) e um por **conta** (o primeiro campo presente entre `identifier`/`email`/`username`), cujo bucket é **compartilhado entre todos os IPs** que atacam aquela conta.
+
+**Bloqueio progressivo (backoff).** Quando `backoff.enabled`, a N-ésima violação consecutiva bloqueia o cliente por `steps[N-1]` segundos (o último passo se repete), controlado por `BackoffPolicy`.
+
+**Whitelist / blacklist.** `ip_whitelist`/`key_whitelist` pulam o limite; `ip_blacklist`/`key_blacklist` são sempre rejeitados (`429`).
+
+**Resposta.** Em sucesso, os headers são ecoados na resposta; em `429`, `TooManyRequestsException` lança com JSON do envelope + `Retry-After` e o par de headers de cota:
+
+- `Retry-After` — segundos até poder tentar de novo (reset da janela ou fim do backoff);
+- `X-RateLimit-Limit` / `X-RateLimit-Remaining` / `X-RateLimit-Reset` e os equivalentes IETF `RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset`.
+
+**Fail-open.** Quando nenhum store responde, `fail_open` decide se a requisição é permitida (padrão `true`); a indisponibilidade é logada como `warning`.
+
+**Observabilidade.** Bloqueios são logados em PSR-3 (`warning`, com chave/regra/rota/IP/identidade/`retry_after`). Com `metrics: true`, `RedisRateLimitMetrics` soma os bloqueios num total global e num total por rota.
+
+**Configuração** (`config/rate_limit.php`, variáveis `RATE_LIMIT_*`): `ENABLED`, `DRIVER` (`redis`), `FALLBACK` (`apcu`), `FAIL_OPEN`, `PREFIX`, `API_KEY_HEADER`, as whitelists/blacklists, `BRUTE_FORCE_MAX`/`BRUTE_FORCE_WINDOW`, `BACKOFF_ENABLED`/`BACKOFF_STEPS`/`BACKOFF_TTL`, `METRICS`. O wiring fica em `Core\Application::run()` via `RateLimiterFactory` (monta o limiter, o middleware, o resolvedor de plano e as métricas). **Apague `cache/routes.php` após o deploy** para que os atributos `#[RateLimit]` expandidos passem a valer em produção.
+
+- Testes em `tests/RateLimit/` (`SlidingWindowRateLimiterTest`, `FallbackRateLimiterTest`, `RateLimitMiddlewareTest`) cobrem limites exatos, virada de janela, reset, backoff, concorrência, headers, `429` e brute force por conta/IP.
 
 ## Autenticação
 
@@ -380,12 +437,14 @@ Endpoints em `App\Controllers\Catalog\CommentController` (tag `Catalog`): leitur
 
 | Rota | Descrição |
 |---|---|
-| `GET /mangas/{slug}/comments` | Público. Lista paginada dos comentários do mangá ativo (mais recentes primeiro), com o autor (`name`/`username`) resolvido. Mangá inexistente/inativo responde `404`. |
+| `GET /mangas/{slug}/comments` | Público. Lista paginada dos comentários do mangá ativo (mais recentes primeiro), com o autor (`name`/`username`) resolvido. Cada comentário traz suas `replies` aninhadas (mais antigas primeiro); as respostas **não** entram na paginação nem no `total`. Mangá inexistente/inativo responde `404`. |
 | `POST /mangas/{slug}/comments` | Protegido (`#[Auth]`). Valida `CreateCommentRequest` (`body`, até `Comment::MAX_LENGTH`) e responde `201` com o comentário. Rate limit 20/60s. |
-| `DELETE /comments/{id}` | Protegido (`#[Auth]`). Remove o comentário; só o **autor** ou um `moderador`/`admin` pode (senão `403`). Comentário inexistente responde `404`. |
+| `POST /comments/{id}/replies` | Protegido (`#[Auth]`). Responde a um comentário de **primeiro nível**: valida o mesmo `CreateCommentRequest` e grava a resposta com `parent_id` apontando para o comentário alvo. Comentário inexistente ou de mangá inativo responde `404`; comentário alvo que já é resposta responde `422` (threads de dois níveis). Rate limit 20/60s. |
+| `DELETE /comments/{id}` | Protegido (`#[Auth]`). Remove o comentário; só o **autor** ou um `moderador`/`admin` pode (senão `403`). Comentário inexistente responde `404`. Remover o comentário-pai remove suas respostas em cascata. |
 
-- Persistência em `App\Repositories\CommentRepository` (`create()`, `findById()`, `paginate()`, `delete()`), sobre `comments` (migration `020_create_comments_table.sql`).
-- `Comment::toArray()` devolve `id`, `manga_id`, `user_id`, `body`, `created_at` e `author` (`name`/`username`).
+- Persistência em `App\Repositories\CommentRepository` (`create()`, `findById()`, `paginate()`, `repliesFor()`, `delete()`), sobre `comments` (migration `020_create_comments_table.sql`, acrescida da coluna `parent_id` por `026_add_parent_id_to_comments.sql`; `parent_id` nulo = comentário de primeiro nível, FK `ON DELETE CASCADE`).
+- `paginate()` lista apenas os comentários de primeiro nível (`parent_id IS NULL`) e anexa as respostas via `repliesFor()` (uma consulta `IN (...)`, agrupada por pai), sem paginar as respostas individualmente.
+- `Comment::toArray()` devolve `id`, `manga_id`, `user_id`, `parent_id`, `body`, `created_at`, `author` (`name`/`username`) e `replies`.
 
 ## Avaliações
 
@@ -547,6 +606,18 @@ Parâmetros de query de `GET /mangas` (todos opcionais):
 - **`q` com motor de busca**: `Catalog\MangaController::search()` envia o termo ao `Core\Search\SearchEngine` (injetado por parâmetro opcional; padrão vem de `SearchEngineFactory::fromConfig()`), passa os filtros como expressão e hidrata a página de ids com `MangaRepository::findManyByIds()` (preserva a ordem de relevância). Sem motor configurado, com termo vazio, ou em qualquer falha do motor (o serviço é **opcional**), o método devolve `MangaRepository::paginate()` — ou seja, o catálogo nunca cai por indisponibilidade do índice. Ver a seção **Pesquisa**.
 - Os capítulos usam o `Core\Storage\CbzExtractor` (injetado no controller): o novo `pages(string $folder): list<string>` devolve as URLs públicas das páginas já gravadas, na ordem de leitura (nome = sequência zero-padded), e `[]` quando a pasta não existe.
 - Os controllers recebem os repositórios (e o extrator) por parâmetros opcionais, mantendo-se instanciáveis sem argumentos.
+
+### Cache de resposta (Redis)
+
+As rotas de **leitura pesada** (as do catálogo público, que rodam várias queries por requisição) podem ter a resposta JSON guardada no Redis por um TTL, evitando o MySQL nas requisições repetidas.
+
+- Declare `#[Cache(ttl: <segundos>)]` no método (ou na classe) da rota. Só rotas **públicas** são cacheadas: `Dispatcher` ignora o atributo quando `#[Auth]` está presente, pois o payload seria compartilhado entre portadores.
+- `Core\Http\ResponseCache` guarda o `data` do envelope como JSON em `http-cache:<geração>:<md5(método + path + query)>` (`SETEX`), e o `Dispatcher` reconstrói a resposta com `Response::json()` no *hit*. A chave inclui a **query string** (`Request::queryAll()`), então `?page=1` e `?page=2` são entradas distintas.
+- **Fail-open**: uma indisponibilidade do Redis é logada como `warning` e a requisição simplesmente cai no MySQL (mesmo princípio do rate limit e do `TokenBlacklist`).
+- **Invalidação por geração + TTL**: cada entrada é prefixada por um contador `http-cache:version` (lido uma vez por requisição e memoizado). Uma escrita no admin chama `ResponseCache::invalidate()`, que faz `INCR` no contador — assim **todas** as respostas cacheadas viram inalcançáveis de uma vez (e expiram no próprio TTL), sem varrer o keyspace.
+- Marque a rota de escrita com `#[InvalidatesCache]`. O `Dispatcher` dispara a invalidação quando a ação retorna (exceções de validação/404/409 já curto-circuitam antes). Aplicado em: `POST/PUT/DELETE` de `AdminMangaController`, `AdminChapterController`, `AdminCategoryController`, `AdminTypeController` e `AdminAuthorController`.
+- TTLs atuais: `GET /mangas` e `/mangas/recent` = 60s; `/mangas/{slug}`, `/mangas/{slug}/chapters` e `/mangas/{slug}/chapters/{number}` = 120s; `/categories`, `/types` e `/authors` = 300s.
+- O `RouteLoader` lê o `#[Cache]` e o `#[InvalidatesCache]`, gravando `cacheTtl` e `invalidatesCache` no cache de rotas; **apague `cache/routes.php`** após o deploy para que eles passem a valer em produção.
 
 ## Pesquisa
 

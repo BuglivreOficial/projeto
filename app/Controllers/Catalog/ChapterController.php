@@ -5,6 +5,7 @@ use App\Models\Chapter;
 use App\Models\Manga;
 use App\Repositories\ChapterRepository;
 use App\Repositories\MangaRepository;
+use Core\Attributes\Cache;
 use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
 use Core\Database\Database;
@@ -37,6 +38,7 @@ final class ChapterController
 
     #[Router('/mangas/{slug}/chapters', methods: ['GET'])]
     #[RateLimit(maxAttempts: 60, window: 60)]
+    #[Cache(ttl: 120)]
     public function index(string $slug): Response
     {
         $manga = $this->manga($slug);
@@ -49,6 +51,7 @@ final class ChapterController
 
     #[Router('/mangas/{slug}/chapters/{number}', methods: ['GET'])]
     #[RateLimit(maxAttempts: 60, window: 60)]
+    #[Cache(ttl: 120)]
     public function show(string $slug, string $number): Response
     {
         $manga = $this->manga($slug);

@@ -6,15 +6,19 @@ use Core\Database\Database;
 use Core\Http\Cors;
 use Core\Http\Dispatcher;
 use Core\Http\ExceptionHandler;
-use Core\Http\RateLimiter;
 use Core\Http\Request;
 use Core\Http\Response;
+use Core\Http\ResponseCache;
 use Core\Http\RouteCache;
 use Core\Http\RouteLoader;
 use Core\Http\Router;
 use Core\Log\Logger;
+use Core\RateLimit\RateLimiterFactory;
+use Core\RateLimit\RedisRateLimitMetrics;
+use Core\RateLimit\VipPlanResolver;
 use Core\Security\AuthMiddleware;
 use Core\Security\Jwt;
+use Core\Security\LazyTokenVersionStore;
 use Core\Security\TokenBlacklist;
 use Core\Security\TokenVersionGuard;
 use Core\Validation\Validator;
@@ -30,9 +34,52 @@ final class Application
     {
         $this->basePath = rtrim($basePath, '/\\');
 
-        Dotenv::createImmutable($this->basePath)->safeLoad();
+        $this->loadEnvironment();
 
-        $this->config = Config::fromDirectory($this->basePath . '/config');
+        $this->config = Config::fromDirectory(
+            $this->basePath . '/config',
+            $this->basePath . '/cache/config.php',
+            (bool) filter_var($_ENV['CONFIG_CACHE'] ?? !filter_var($_ENV['APP_DEBUG'] ?? false, FILTER_VALIDATE_BOOL), FILTER_VALIDATE_BOOL)
+        );
+    }
+
+    /**
+     * Populate $_ENV from .env. The parsed values are cached in cache/env.php so a
+     * request only re-applies them instead of reading and parsing the file again; the
+     * cache is dropped automatically whenever .env changes.
+     */
+    private function loadEnvironment(): void
+    {
+        $envFile = $this->basePath . '/.env';
+        $cacheFile = $this->basePath . '/cache/env.php';
+
+        if (is_file($cacheFile) && (!is_file($envFile) || filemtime($cacheFile) >= filemtime($envFile))) {
+            $values = require $cacheFile;
+
+            if (is_array($values)) {
+                foreach ($values as $name => $value) {
+                    if (!array_key_exists($name, $_ENV)) {
+                        $_ENV[$name] = $value;
+                        $_SERVER[$name] = $value;
+                        putenv($name . '=' . (string) $value);
+                    }
+                }
+
+                return;
+            }
+        }
+
+        $loaded = Dotenv::createImmutable($this->basePath)->safeLoad();
+
+        if (is_array($loaded)) {
+            $parent = dirname($cacheFile);
+
+            if (!is_dir($parent)) {
+                mkdir($parent, 0777, true);
+            }
+
+            file_put_contents($cacheFile, '<?php return ' . var_export($loaded, true) . ';', LOCK_EX);
+        }
     }
 
     /**
@@ -47,14 +94,30 @@ final class Application
         $guarded = new AuthMiddleware(
             Jwt::fromEnvironment(),
             new TokenBlacklist($redis, $logger),
-            new TokenVersionGuard($redis, new UserRepository(Database::connection()), $logger),
+            new TokenVersionGuard(
+                $redis,
+                new LazyTokenVersionStore(static fn (): UserRepository => new UserRepository(Database::connection())),
+                $logger
+            ),
             $logger
         );
 
+        $rateLimitConfig = (array) $this->config->get('rate_limit', []);
+        $rateLimit = RateLimiterFactory::middleware(
+            $logger,
+            $rateLimitConfig,
+            RateLimiterFactory::limiter($redis, $logger, $rateLimitConfig),
+            $this->planResolver(),
+            ((bool) ($rateLimitConfig['metrics'] ?? false)) ? new RedisRateLimitMetrics($redis) : null
+        );
+
         $router = new Router(
-            new RouteLoader($this->basePath . '/app/Controllers', new RouteCache($this->basePath . '/cache/routes.php')),
-            new Dispatcher(new Validator(), $guarded),
-            new RateLimiter($redis, $logger)
+            new RouteLoader(
+                $this->basePath . '/app/Controllers',
+                new RouteCache($this->basePath . '/cache/routes.php'),
+                (bool) $this->config->get('app.route_cache', false)
+            ),
+            new Dispatcher(new Validator(), $guarded, new ResponseCache($redis, $logger), $rateLimit)
         );
 
         $handler = new ExceptionHandler((bool) $this->config->get('app.debug', false), $logger);
@@ -81,6 +144,22 @@ final class Application
 
         $response->send();
         $logger->flush();
+    }
+
+    /**
+     * Plan resolver used by the per-plan rate limits: VIP subscribers map to "pro" and the
+     * admin/moderator roles to "admin". The VIP status lives in users.vip_expires_at (not in the
+     * token), so it is read lazily and only for routes that declare plan overrides.
+     */
+    private function planResolver(): VipPlanResolver
+    {
+        $users = null;
+
+        return new VipPlanResolver(static function (int $id) use (&$users): bool {
+            $users ??= new UserRepository(Database::connection());
+
+            return $users->findById($id)?->isVip() ?? false;
+        });
     }
 
     /**

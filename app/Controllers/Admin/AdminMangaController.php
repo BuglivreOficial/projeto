@@ -12,6 +12,7 @@ use App\Repositories\MangaRepository;
 use App\Requests\CreateMangaRequest;
 use App\Requests\UpdateMangaRequest;
 use Core\Attributes\Auth;
+use Core\Attributes\InvalidatesCache;
 use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
 use Core\Attributes\Validate;
@@ -84,6 +85,7 @@ final class AdminMangaController
 
     #[Router('/admin/mangas', methods: ['POST'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     #[Validate(CreateMangaRequest::class)]
     public function store(Request $request, AuthenticatedUser $user, CreateMangaRequest $data): Response
     {
@@ -109,6 +111,7 @@ final class AdminMangaController
 
     #[Router('/admin/mangas/{id}', methods: ['PUT'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     #[Validate(UpdateMangaRequest::class)]
     public function update(Request $request, AuthenticatedUser $user, UpdateMangaRequest $data, string $id): Response
     {
@@ -137,6 +140,7 @@ final class AdminMangaController
 
     #[Router('/admin/mangas/{id}/activate', methods: ['POST'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     public function activate(AuthenticatedUser $user, string $id): Response
     {
         $target = $this->find($id);
@@ -147,6 +151,7 @@ final class AdminMangaController
 
     #[Router('/admin/mangas/{id}/deactivate', methods: ['POST'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     public function deactivate(AuthenticatedUser $user, string $id): Response
     {
         $target = $this->find($id);
@@ -157,6 +162,7 @@ final class AdminMangaController
 
     #[Router('/admin/mangas/{id}', methods: ['DELETE'])]
     #[Auth(roles: [User::ROLE_ADMIN])]
+    #[InvalidatesCache]
     public function destroy(AuthenticatedUser $user, string $id): Response
     {
         $target = $this->find($id);

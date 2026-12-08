@@ -34,6 +34,14 @@ final class FakeRedis extends Client
         return $this->store[$key] ?? null;
     }
 
+    public function incr($key)
+    {
+        $value = (int) ($this->store[$key] ?? 0) + 1;
+        $this->store[$key] = (string) $value;
+
+        return $value;
+    }
+
     public function del($key)
     {
         $existed = 0;

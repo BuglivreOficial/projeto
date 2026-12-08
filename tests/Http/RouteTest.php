@@ -74,4 +74,32 @@ final class RouteTest extends TestCase
     {
         $this->assertFalse((new Route('/ping', 'C', 'ping'))->request);
     }
+
+    public function testCacheTtlSurvivesCacheRoundTrip(): void
+    {
+        $route = new Route('/mangas', 'C', 'index', null, null, false, [], false, 60);
+
+        $restored = Route::fromArray('/mangas', $route->toArray());
+
+        $this->assertSame(60, $restored->cacheTtl);
+    }
+
+    public function testCacheTtlDefaultsToNull(): void
+    {
+        $this->assertNull((new Route('/ping', 'C', 'ping'))->cacheTtl);
+    }
+
+    public function testInvalidatesCacheSurvivesCacheRoundTrip(): void
+    {
+        $route = new Route('/admin/mangas', 'C', 'store', null, null, true, [], false, null, true);
+
+        $restored = Route::fromArray('/admin/mangas', $route->toArray());
+
+        $this->assertTrue($restored->invalidatesCache);
+    }
+
+    public function testInvalidatesCacheDefaultsToFalse(): void
+    {
+        $this->assertFalse((new Route('/ping', 'C', 'ping'))->invalidatesCache);
+    }
 }

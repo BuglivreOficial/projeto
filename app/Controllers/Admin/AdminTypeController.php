@@ -6,6 +6,7 @@ use App\Repositories\TypeRepository;
 use App\Requests\CreateTypeRequest;
 use App\Requests\UpdateTypeRequest;
 use Core\Attributes\Auth;
+use Core\Attributes\InvalidatesCache;
 use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
 use Core\Attributes\Validate;
@@ -43,6 +44,7 @@ final class AdminTypeController extends AdminTaxonomyController
 
     #[Router('/admin/types', methods: ['POST'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     #[Validate(CreateTypeRequest::class)]
     public function store(AuthenticatedUser $user, CreateTypeRequest $request): Response
     {
@@ -51,6 +53,7 @@ final class AdminTypeController extends AdminTaxonomyController
 
     #[Router('/admin/types/{id}', methods: ['PUT'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     #[Validate(UpdateTypeRequest::class)]
     public function update(AuthenticatedUser $user, UpdateTypeRequest $request, string $id): Response
     {
@@ -59,6 +62,7 @@ final class AdminTypeController extends AdminTaxonomyController
 
     #[Router('/admin/types/{id}/activate', methods: ['POST'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     public function activate(AuthenticatedUser $user, string $id): Response
     {
         return $this->respondActivated($id);
@@ -66,6 +70,7 @@ final class AdminTypeController extends AdminTaxonomyController
 
     #[Router('/admin/types/{id}/deactivate', methods: ['POST'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     public function deactivate(AuthenticatedUser $user, string $id): Response
     {
         return $this->respondDeactivated($id);
@@ -73,6 +78,7 @@ final class AdminTypeController extends AdminTaxonomyController
 
     #[Router('/admin/types/{id}', methods: ['DELETE'])]
     #[Auth(roles: [User::ROLE_ADMIN])]
+    #[InvalidatesCache]
     public function destroy(AuthenticatedUser $user, string $id): Response
     {
         return $this->respondDeleted($id);

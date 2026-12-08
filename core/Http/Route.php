@@ -14,6 +14,8 @@ final class Route
      * @param bool $auth Whether the route requires a valid bearer token
      * @param string[] $roles Roles allowed to reach the route; empty means any authenticated user
      * @param bool $request Whether the action expects the incoming Request as its first argument
+     * @param int|null $cacheTtl Seconds the JSON response may be cached in Redis, or null when the route is not cached
+     * @param bool $invalidatesCache Whether a successful request to this route drops the cached catalog responses
      */
     public function __construct(
         string $path,
@@ -23,7 +25,9 @@ final class Route
         public readonly ?string $validation = null,
         public readonly bool $auth = false,
         public readonly array $roles = [],
-        public readonly bool $request = false
+        public readonly bool $request = false,
+        public readonly ?int $cacheTtl = null,
+        public readonly bool $invalidatesCache = false
     ) {
         $this->path = '/' . trim($path, '/');
     }
@@ -76,6 +80,8 @@ final class Route
             'auth' => $this->auth,
             'roles' => $this->roles,
             'request' => $this->request,
+            'cacheTtl' => $this->cacheTtl,
+            'invalidatesCache' => $this->invalidatesCache,
         ];
     }
 
@@ -93,7 +99,9 @@ final class Route
             $data['validation'] ?? null,
             (bool) ($data['auth'] ?? false),
             $data['roles'] ?? [],
-            (bool) ($data['request'] ?? false)
+            (bool) ($data['request'] ?? false),
+            $data['cacheTtl'] ?? null,
+            (bool) ($data['invalidatesCache'] ?? false)
         );
     }
 }

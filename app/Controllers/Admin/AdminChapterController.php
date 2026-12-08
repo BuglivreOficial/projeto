@@ -11,6 +11,7 @@ use App\Repositories\NotificationRepository;
 use App\Requests\CreateChapterRequest;
 use App\Requests\UpdateChapterRequest;
 use Core\Attributes\Auth;
+use Core\Attributes\InvalidatesCache;
 use Core\Attributes\RateLimit;
 use Core\Attributes\Router;
 use Core\Attributes\Validate;
@@ -72,6 +73,7 @@ final class AdminChapterController
 
     #[Router('/admin/mangas/{mangaId}/chapters', methods: ['POST'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     #[Validate(CreateChapterRequest::class)]
     public function store(Request $request, AuthenticatedUser $user, CreateChapterRequest $data, string $mangaId): Response
     {
@@ -100,6 +102,7 @@ final class AdminChapterController
 
     #[Router('/admin/chapters/{id}', methods: ['PUT'])]
     #[Auth(roles: self::MANAGERS)]
+    #[InvalidatesCache]
     #[Validate(UpdateChapterRequest::class)]
     public function update(AuthenticatedUser $user, UpdateChapterRequest $data, string $id): Response
     {
@@ -117,6 +120,7 @@ final class AdminChapterController
 
     #[Router('/admin/chapters/{id}', methods: ['DELETE'])]
     #[Auth(roles: [User::ROLE_ADMIN])]
+    #[InvalidatesCache]
     public function destroy(AuthenticatedUser $user, string $id): Response
     {
         $target = $this->find($id);
