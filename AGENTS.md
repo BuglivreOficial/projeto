@@ -358,6 +358,22 @@ Endpoints em `App\Controllers\Library\ReadingHistoryController` (base do "contin
 - Persistência em `App\Repositories\ReadingHistoryRepository` (`record()`, `paginate()`), sobre `reading_history` (migration `019_create_reading_history_table.sql`, `UNIQUE (user_id, manga_id)`, `chapter_id` com `ON DELETE SET NULL`).
 - Uma linha por usuário/manga, atualizada a cada leitura; o `updated_at` é gravado explicitamente pelo PHP (fuso da aplicação) para funcionar igual no MySQL e no SQLite.
 
+### Notificações
+
+Endpoints em `App\Controllers\Library\NotificationController` (tag `Library`): caixa de notificações do usuário autenticado. A notificação nasce quando um capítulo é publicado em um mangá que o usuário **favoritou**.
+
+| Rota | Descrição |
+|---|---|
+| `GET /notifications` | Protegido (`#[Auth]`). Lista paginada das notificações (mais recentes primeiro), com `items`/`meta` e o total de não lidas em `unread`. Cada item traz `id`, `type`, `manga_id`, `chapter_id`, `chapter_number`, `read`, `read_at`, `created_at` e o `manga` (`name`/`slug`/`cover`). |
+| `POST /notifications/{id}/read` | Protegido (`#[Auth]`). Marca **uma** notificação como lida (`read_at`); idempotente. Notificação inexistente ou de outro usuário responde `404`. |
+| `POST /notifications/read` | Protegido (`#[Auth]`). Marca **todas** as notificações não lidas do usuário e responde `{ marked }`. |
+
+- Persistência em `App\Repositories\NotificationRepository` (`fanOutToFavorites()`, `paginate()`, `countUnread()`, `markRead()`, `markAllRead()`), sobre `notifications` (migration `025_create_notifications_table.sql`; `type` padrão `chapter_published`, `read_at` nulo enquanto não lida, FKs `ON DELETE CASCADE`).
+- `fanOutToFavorites()` entrega a notificação a todos os favoritos do mangá em **um único** `INSERT ... SELECT` sobre `favorites` (sem carregar os ids em memória); devolve quantas notificações foram criadas.
+- `App\Repositories\FavoriteRepository` não expõe os seguidores: o fan-out lê a própria tabela `favorites`, mantendo o admin **desacoplado** de quem é notificado.
+- Os timestamps (`created_at`/`read_at`) são gravados explicitamente pelo PHP (fuso da aplicação), para funcionar igual no MySQL e no SQLite.
+- **Gancho**: `AdminChapterController::store` cria as notificações logo após publicar o capítulo, com `Notification::TYPE_CHAPTER_PUBLISHED` (recebe o `NotificationRepository` por parâmetro opcional, mantendo-se instanciável sem argumentos).
+
 ## Comentários
 
 Endpoints em `App\Controllers\Catalog\CommentController` (tag `Catalog`): leitura pública, escrita autenticada.

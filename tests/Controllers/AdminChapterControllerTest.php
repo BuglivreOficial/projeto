@@ -5,6 +5,7 @@ use App\Controllers\Admin\AdminChapterController;
 use App\Models\Manga;
 use App\Repositories\ChapterRepository;
 use App\Repositories\MangaRepository;
+use App\Repositories\NotificationRepository;
 use App\Requests\CreateChapterRequest;
 use App\Requests\UpdateChapterRequest;
 use Core\Exceptions\ConflictException;
@@ -80,6 +81,26 @@ final class AdminChapterControllerTest extends TestCase
                 UNIQUE (manga_id, number)
             )'
         );
+        $this->pdo->exec(
+            'CREATE TABLE favorites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                manga_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (user_id, manga_id)
+            )'
+        );
+        $this->pdo->exec(
+            'CREATE TABLE notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                manga_id INTEGER NOT NULL,
+                chapter_id INTEGER NULL,
+                type TEXT NOT NULL DEFAULT \'chapter_published\',
+                read_at TEXT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )'
+        );
 
         $mangas = new MangaRepository($this->pdo);
         $mangas->create('One Piece', '/uploads/covers/one-piece.png', 'A great adventure.', Manga::STATUS_IN_PROGRESS, 1, []);
@@ -89,7 +110,8 @@ final class AdminChapterControllerTest extends TestCase
         $this->controller = new AdminChapterController(
             $this->chapters,
             $mangas,
-            new CbzExtractor($this->directory, '/uploads/chapters')
+            new CbzExtractor($this->directory, '/uploads/chapters'),
+            new NotificationRepository($this->pdo)
         );
     }
 
@@ -132,6 +154,21 @@ final class AdminChapterControllerTest extends TestCase
         $this->assertSame(2, $response->data()['pages_count']);
         $this->assertFileExists($this->directory . '/1/0001.jpg');
         $this->assertFileExists($this->directory . '/1/0002.png');
+    }
+
+    public function testStoreNotifiesTheUsersWhoFavoritedTheManga(): void
+    {
+        $this->pdo->exec('INSERT INTO favorites (user_id, manga_id) VALUES (1, 1), (2, 1), (3, 2)');
+
+        $response = $this->controller->store(
+            $this->request($this->archive(['001.jpg' => 'a'])),
+            $this->moderator(),
+            $this->createRequest(),
+            '1'
+        );
+
+        $this->assertSame(201, $response->status());
+        $this->assertSame(2, (int) $this->pdo->query('SELECT COUNT(*) FROM notifications WHERE manga_id = 1')->fetchColumn());
     }
 
     public function testStoreRejectsADuplicatedNumber(): void

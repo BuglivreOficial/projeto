@@ -3,9 +3,11 @@ namespace App\Controllers\Admin;
 
 use App\Models\Chapter;
 use App\Models\Manga;
+use App\Models\Notification;
 use App\Models\User;
 use App\Repositories\ChapterRepository;
 use App\Repositories\MangaRepository;
+use App\Repositories\NotificationRepository;
 use App\Requests\CreateChapterRequest;
 use App\Requests\UpdateChapterRequest;
 use Core\Attributes\Auth;
@@ -39,6 +41,7 @@ final class AdminChapterController
     private ChapterRepository $chapters;
     private MangaRepository $mangas;
     private CbzExtractor $pages;
+    private NotificationRepository $notifications;
 
     /**
      * The dependencies default to the real ones; the optional arguments keep the controller testable.
@@ -46,11 +49,13 @@ final class AdminChapterController
     public function __construct(
         ?ChapterRepository $chapters = null,
         ?MangaRepository $mangas = null,
-        ?CbzExtractor $pages = null
+        ?CbzExtractor $pages = null,
+        ?NotificationRepository $notifications = null
     ) {
         $this->chapters = $chapters ?? new ChapterRepository(Database::connection());
         $this->mangas = $mangas ?? new MangaRepository(Database::connection());
         $this->pages = $pages ?? CbzExtractor::fromConfig();
+        $this->notifications = $notifications ?? new NotificationRepository(Database::connection());
     }
 
     #[Router('/admin/mangas/{mangaId}/chapters', methods: ['GET'])]
@@ -85,11 +90,12 @@ final class AdminChapterController
             throw new ValidationException(['archive' => [$exception->getMessage()]]);
         }
 
-        return Response::json(
-            $this->chapters->setPages($chapter->id, count($pages))->toArray(),
-            201,
-            'Chapter created.'
-        );
+        $chapter = $this->chapters->setPages($chapter->id, count($pages));
+
+        // Notify every user who favorited the manga that a new chapter is available.
+        $this->notifications->fanOutToFavorites($manga->id, $chapter->id, Notification::TYPE_CHAPTER_PUBLISHED);
+
+        return Response::json($chapter->toArray(), 201, 'Chapter created.');
     }
 
     #[Router('/admin/chapters/{id}', methods: ['PUT'])]
